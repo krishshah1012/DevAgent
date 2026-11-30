@@ -2,10 +2,10 @@
 
 Tracks session token usage, computes context fill percentage, runs pre-call
 safety estimates, and summarises old conversation turns when context approaches
-the configured warn threshold (FR-CTX-01..08, architecture §4.4).
+the configured warn threshold (FR-CTX-01..08, architecture section 4.4).
 
 Owned by one loop instance.  Not thread-safe; only the parent loop thread
-reads and mutates these fields directly (architecture §5).
+reads and mutates these fields directly (architecture section 5).
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def _find_cut_index(history: list[Message], keep_turns: int) -> int:
     Walks history backwards counting assistant turns so that an assistant
     message (with its tool_use blocks) and its following user message (with its
     matching tool_result blocks) always stay on the same side of the cut
-    (FR-CTX-07, architecture §4.4).
+    (FR-CTX-07, architecture section 4.4).
 
     Returns 0 if fewer than or equal to keep_turns complete turns exist, or if
     the resulting prefix has no user message to summarise.
@@ -152,7 +152,7 @@ class ContextManager:
     ) -> str:
         """Check context before the next API call; trigger summarisation if needed.
 
-        Returns "proceed" or "stop" (FR-CTX-03, FR-CTX-05..08, architecture §4.4).
+        Returns "proceed" or "stop" (FR-CTX-03, FR-CTX-05..08, architecture section 4.4).
         """
         usable = self._usable_window()
         if usable <= 0:
@@ -236,7 +236,7 @@ class ContextManager:
             if not summary_text:
                 raise ValueError("summarisation response contained no text")
         except Exception as exc:
-            # Architecture §4.4 / Decision 16: keep history unchanged on failure
+            # Architecture section 4.4 / Decision 16: keep history unchanged on failure
             emitter.emit(
                 Event(
                     name="tool.error",
@@ -310,7 +310,7 @@ class ContextManager:
             return "stop"
 
         if pct_after >= self._config.context_warn_pct:
-            # Decision 15 / architecture §4.4: proceed without re-summarising,
+            # Decision 15 / architecture section 4.4: proceed without re-summarising,
             # but emit a visible warning so the user knows context remains high.
             emitter.emit(
                 Event(

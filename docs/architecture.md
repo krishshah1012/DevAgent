@@ -8,19 +8,21 @@
 
 ## 1. Overview
 
-DevAgent is a single-process terminal agent. At startup the CLI loads config and wires the components; then the agent loop takes over — calling the LLM, dispatching tools sequentially, and emitting events — until a stop condition is reached. Everything that touches the terminal or the log file is a listener; the loop never does I/O directly.
+DevAgent is a single-process interactive terminal agent. At startup the CLI loads initial config and wires shared components; then **Session** takes over — reading prompts or slash commands from the user, owning shared History and Context Manager across prompts, and invoking **Agent Loop** one prompt at a time until the user quits or hits an unrecoverable startup/401 error. Everything that touches the terminal or log file goes through listeners (`rich` live status on TTY with plain-line fallback); the loop never does I/O directly.
 
 ```mermaid
 flowchart TD
     CLI["CLI Entry Point"] -->|Config| CFG["Config Loader"]
-    CFG --> LOOP["Agent Loop"]
-    CLI -->|task| LOOP
+    CFG --> SESS["Session\n(Input Reader & Slash Commands)"]
+    CLI -->|optional task| SESS
+    SESS -->|one prompt + shared History| LOOP["Agent Loop"]
 
     LOOP -->|complete| PW["Provider Wrapper"]
     PW <-->|HTTPS| API[("Anthropic API")]
     CTX -.->|summarize call| PW
 
-    LOOP --> EE["Event Emitter"]
+    SESS --> EE["Event Emitter"]
+    LOOP --> EE
     EE --> DL["Display Listener"]
     EE --> LL["Logger Listener"]
 
@@ -32,7 +34,8 @@ flowchart TD
     SAR --> SUBLOOP["Sub-agent Loop\n(loop instance)"]
     SUBLOOP -->|complete| PW
 
-    LOOP --> CTX["Context Manager"]
+    SESS --> CTX["Context Manager"]
+    LOOP --> CTX
 ```
 
 ---
@@ -41,26 +44,27 @@ flowchart TD
 
 | Component | Responsible for | Must NOT do | Requirements |
 |-----------|----------------|-------------|--------------|
-| **CLI Entry Point** | Parse CLI flags; resolve and load config; validate Python version; wire all components; set exit code | Contain business logic; run more than once | FR-CLI-01, FR-CLI-04, FR-CLI-06, FR-CFG-01, FR-CFG-05, C2 |
-| **Config Loader** | Read TOML file; merge with CLI flags in priority order; apply defaults; validate all values; expose a frozen Config object | Make API calls; start the loop | FR-CFG-01..06 |
-| **Agent Loop** | Run the turn cycle; own and maintain History; dispatch tool calls sequentially; emit all events; check stop conditions; handle SIGINT flag | Print or log directly; manage retries; hold provider details | FR-LOOP-01..09 |
+| **CLI Entry Point** | Parse optional initial task & CLI flags; resolve and load initial config; validate Python version; wire Session and listeners; set exit code | Contain loop/session logic; run more than once | FR-CLI-01, FR-CLI-04, FR-CLI-06, FR-CFG-01, FR-CFG-05, C2 |
+| **Config Loader** | Read TOML file; merge with CLI flags in priority order; apply defaults; validate values (including reusable validators for slash overrides); expose Config | Make API calls; start loop | FR-CFG-01..06 |
+| **Session (Input & Slash Handler)** | Own shared `History`, `ContextManager`, active `Config`, `prompts_completed`, and idle 3 s Ctrl+C state; run input loop (or injectable input source for tests); handle slash commands locally; invoke Agent Loop per prompt | Modify tool permissions beyond active Config; touch disk for save/resume | FR-SESS-01..09, NFR-TEST-04 |
+| **Agent Loop** | Run one prompt against shared History; reset per-prompt turn & interrupt state; dispatch tools sequentially + sub-agent batch; repair unexecuted `tool_use` blocks on interrupt/turn-limit; emit all events | Print or log directly; own multi-prompt lifecycle | FR-LOOP-01..08 |
 | **Event Emitter** | Register observer listeners; deliver events synchronously in registration order; catch and print listener exceptions to stderr | Give listeners any control over loop flow | FR-EVENT-01, FR-EVENT-02, FR-EVENT-05, NFR-PERF-02 |
 | **Permission & Approval** | Run the three-step check (path boundary → never-allowed patterns → approval gate) for every tool call; hold the single approval-callable slot; default to deny when slot is empty | Be bypassed by configuration for path-boundary or never-allowed rules | FR-PERM-01..05, NFR-SAFE-01, NFR-SAFE-03 |
 | **Tool Registry** | Map tool name → (function, approval category, path-argument names, JSON schema); expose schemas for API requests; route execution calls | Enforce permissions; manage history | FR-TOOL-01, NFR-MAINT-01 |
 | **Tools** (5 impls) | Implement `read_file`, `write_file`, `list_directory`, `search_files`, `run_shell_command`; apply output/byte caps; return a structured ToolResult | Access or modify history; emit events; check permissions themselves | FR-TOOL-02..09 |
 | **Sub-agent Runner** | Manage the concurrency semaphore; start sub-agent loop instances in threads; block `create_sub_agent` until all in-response sub-agents finish; prevent recursion via depth flag | Modify parent history; pass parent history to sub-agent | FR-SUB-01..09 |
 | **Context Manager** | Compute context_pct after each response; compute pre-call estimate; decide when to summarize; walk History to find the cut point; accumulate session token totals including sub-agent contributions | Dispatch API calls directly; own History | FR-CTX-01..08, FR-LOG-05 |
-| **Provider Wrapper** | Format messages and tool schemas into Anthropic API requests; parse responses into a typed ModelResponse; run exponential-backoff retries; honour 429 `Retry-After`; fail fast on 401 | Contain business logic; know about history structure | NFR-REL-02..04, NFR-MAINT-02, NFR-TEST-01 |
-| **Display Listener** | Render turn output, approval prompts, context stats, and final summary to the terminal; provide the approval callable registered with Permission & Approval | Control the loop; write to the log file | FR-CLI-02, FR-CLI-03, FR-CLI-05, FR-LOG-05, NFR-USE-01, NFR-USE-02 |
+| **Provider Wrapper** | Format messages and tool schemas into Anthropic API requests (never enabling extended thinking); parse responses into a typed ModelResponse; run exponential-backoff retries; honour 429 `Retry-After`; fail fast on 400 and 401 | Contain business logic; know about history structure | NFR-REL-02..04, NFR-MAINT-02, NFR-TEST-01 |
+| **Display Listener** | Render live one-line status (`rich` on TTY, plain lines otherwise), permanent 1-line finished actions (no turn numbers), `agent_id`-labeled sub-agent lines, interim text, approval prompts (pausing live status), final answer, quiet footer, and session quit summary | Control the loop; show turn numbers; write to the log file | FR-CLI-02, FR-CLI-03, FR-LOG-05, FR-SESS-09, NFR-USE-01, NFR-USE-02, C10 |
 | **Logger Listener** | Write one JSON line per event to the log file; catch I/O errors and print a one-time warning to stderr | Crash the loop; truncate tool results beyond the configured cap | FR-LOG-01..04 |
 
 ---
 
 ## 3. Data Model
 
-**Config** — All settings from FR-CFG-02 plus the resolved working directory (absolute real path of the directory at agent start). Produced by Config Loader; immutable after startup. Shared by reference with all components. The API key lives here but is never written to any event, log entry, or terminal output.
+**Config** — All settings from FR-CFG-02 plus the resolved working directory (absolute real path of the directory at agent start). Produced by Config Loader as a frozen dataclass. Shared by reference within one prompt; replaced on `SessionState.config` when validated in-session slash commands change `model`, `max_turns`, or `skip_approval` (effective from the next prompt, session-only). The API key lives here but is never written to any event, log entry, or terminal output.
 
-**History** — An ordered list of Message records owned by one loop instance. Each message is one of: user message (text), assistant message (text and/or a list of tool-use blocks), or tool-result message (tool_use_id, content string, is_error flag). Only the owning loop instance may append to it. The Context Manager receives a reference and may replace a prefix slice in-place during summarization.
+**History** — An ordered list of Message records owned by **Session** (for the parent session) or by one **Sub-agent** loop instance. Each message is one of: user message (text), assistant message (text and/or a list of tool-use blocks), or tool-result message (tool_use_id, content string, is_error flag). Only the owning loop or `/clear` / `/compact` mutates it. The Context Manager receives a reference and may replace a prefix slice in-place during summarization. Every `tool_use` block MUST always have a matching `tool_result` before a prompt returns control to the Session.
 
 **ModelResponse** — Returned by the Provider Wrapper per API call. Contains: a list of content blocks (text and/or tool-use blocks), and a usage record (input_tokens, output_tokens, cache_read_input_tokens). Consumed by the Agent Loop and Context Manager within the same turn; not stored beyond it.
 
@@ -70,7 +74,9 @@ flowchart TD
 
 **UsageTotals** — Held by the parent's Context Manager: session_input_tokens (int), session_output_tokens (int). Updated after every parent API call. When a sub-agent finishes, the Sub-agent Runner returns the sub-agent's cumulative token counts alongside its final answer; the Context Manager adds them to these totals.
 
-**AgentState** — Held by the Agent Loop: turn (int), interrupted (bool — set by the SIGINT handler), stop_reason (str | None — set when the loop is about to exit).
+**SessionState** — Held by `Session` for the whole process: `history` (`list[Message]`), `config` (`Config`), `prompts_completed` (`int`), `idle_ctrl_c_at` (`float | None` from injected clock), `in_prompt` (`bool`). Never persisted to disk.
+
+**AgentState** — Held per prompt by the Agent Loop: `turn` (`int`, reset to 0 per prompt), `interrupted` (`bool`, reset to False per prompt), `cancelling` (`bool`, True while tearing down after 1st active Ctrl+C), `stop_reason` (`str | None`, returned to `Session`).
 
 ---
 
@@ -89,12 +95,15 @@ sequenceDiagram
 
     L->>E: loop.turn_started(n)
     L->>C: pre_call_check(history)
-    Note over C: may trigger summarization (§4.4)
+    Note over C: may trigger summarization (section 4.4)
     L->>E: loop.api_request(msg_count, est_tokens)
     L->>P: complete(messages, tool_schemas)
     P-->>L: ModelResponse
     L->>C: record(input_tok, output_tok, cache_tok)
     L->>E: loop.api_response(context_pct)
+    opt interim text alongside tool calls
+        L->>E: loop.assistant_text(text)
+    end
 
     loop each tool_call in response — sequential
         L->>PA: check(tool_name, args)
@@ -109,6 +118,7 @@ sequenceDiagram
         end
     end
 
+    Note over L: If interrupted or max_turns stops before dispatch, fill unexecuted tool_use_ids with error ToolResults
     L->>L: append all ToolResults to History
 ```
 
@@ -155,25 +165,49 @@ Runs at two points each turn: (a) right after recording API response tokens, and
    - **Post-summarization `context_pct ≥ context_warn_pct` but `< context_stop_pct`**: proceed without re-summarizing this cycle.
 4. Pre-call estimate: `last_input_tokens + last_output_tokens + (new_tool_result_chars ÷ 4)`. If this exceeds `context_warn_pct`, re-run step 3 before making the next API call.
 
-### 4.5 Shutdown
+### 4.5 Outcomes and shutdown
+
+#### Per-prompt outcomes (Session stays open)
+
+| Trigger | Sequence | Next state |
+|---------|----------|------------|
+| Model returns no tool calls | Emit `loop.finished` (final answer + quiet footer); increment `prompts_completed` | Return to Session input prompt |
+| Turn count reaches `max_turns` | Do not execute pending tools; attach `"stopped: turn limit reached"` error `ToolResult`s; emit `loop.turn_limit_reached`; show plain 1-sentence stop message | Return to Session input prompt |
+| Context limit reached (`>= context_stop_pct` or HTTP 400 `"prompt too long"`) | Emit `context.limit_reached`; show plain message suggesting `/compact` or `/clear`; keep history valid | Return to Session input prompt |
+| Single Ctrl+C during active prompt (or at approval prompt) | Wait for current sync tool / cancel sub-agents (deny first if at approval prompt); attach `"interrupted"` error `ToolResult`s for unexecuted calls; emit `loop.interrupted`; reset prompt interrupt state | Return to Session input prompt |
+
+#### End-of-session exits (process terminates)
 
 | Trigger | Sequence | Exit code |
 |---------|----------|-----------|
-| Model returns no tool calls | Emit `loop.finished`; display final summary | 0 |
-| Turn count equals `max_turns` | Emit `loop.turn_limit_reached`; display final summary | 0 |
-| Context limit reached | Emit `context.limit_reached`; display final summary | 1 |
-| Ctrl+C (SIGINT) | SIGINT handler sets `interrupted` flag; loop finishes current synchronous tool; Sub-agent Runner cancels in-flight threads; emit `loop.interrupted`; display final summary | 130 |
-| Fatal error (3 consecutive API failures, 401, unhandled loop exception) | Log error; display reason; no loop event emitted | 1 |
+| `/exit`, Ctrl+D at empty prompt, or 2nd Ctrl+C within 3 s at idle prompt | Emit `session.finished`; print short session summary (prompts handled, total tokens, final context %) | `0` |
+| Startup / TOML / config validation error | Print startup error naming field/path to stderr before Session starts | `1` |
+| HTTP 401 authentication failure or unhandled fatal error | Print fatal cause to stderr; end Session cleanly | `1` |
+| 2nd Ctrl+C while cancellation teardown of a running prompt is still in progress | Force-quit immediately (`os._exit` / `SystemExit(130)`) | `130` |
+
+### 4.6 Interactive session and slash-command flow
+
+1. At startup, CLI loads initial `Config` (or exits `1`), creates `Session`, `EventEmitter`, `DisplayListener`, `LoggerListener`, `ToolRegistry`, `PermissionChecker`, `ContextManager`, and `Provider`, and emits `session.started`.
+2. If an initial task argument was supplied (`devagent "<task>"`), Session submits it as prompt 1 directly before reading interactive input.
+3. On each iteration of the input loop (reading from `sys.stdin` or an injected line source in tests):
+   - Empty whitespace lines re-prompt (typing resets any idle Ctrl+C hint).
+   - Lines starting with `/` go to the local slash-command handler (zero LLM calls, zero `prompts_completed` increment):
+     - `/help`, `/settings`, `/context`, `/compact`, `/clear`, `/exit`
+     - `/model [<name>]`, `/max-turns [<n>]`, `/yes [on|off]` — validated via Config Loader rules (`FR-CFG-04`) and applied to `SessionState.config` from the next prompt.
+     - Unknown `/` commands print a one-line error hinting `/help`.
+   - Any other line resets the idle Ctrl+C timer, passes shared `history`, `context_manager`, and active `SessionState.config` to `run_loop()`, and returns to step 3 when the prompt ends.
 
 ---
 
 ## 5. Concurrency and Error Handling
 
-**Parent loop thread:** Single-threaded. All tool calls are dispatched and awaited sequentially. The event emitter delivers synchronously inline. History and AgentState require no synchronisation in the parent.
+**Parent loop thread:** Single-threaded within one prompt. Regular tool calls are dispatched sequentially; `create_sub_agent` calls in one response batch concurrently in the Sub-agent Runner. `EventEmitter` uses a `threading.RLock` around registration and listener delivery so concurrent sub-agent events never interleave terminal prints or JSON log lines.
 
 **Sub-agent threads:** Each sub-agent runs in a dedicated thread managed by the Sub-agent Runner. A semaphore (capacity = `max_subagent_concurrency`) limits how many run simultaneously; the rest wait in a queue. The parent loop is blocked on the runner until all sub-agent threads for the current model response have returned.
 
-**SIGINT:** A signal handler sets `AgentState.interrupted = True`. The loop checks this flag at the start of each tool dispatch. The Sub-agent Runner exposes a cancel method that signals each running thread to stop after its current tool call, then joins with a short timeout before discarding.
+**SIGINT (two-tier state machine):**
+- **At idle input prompt:** First Ctrl+C records `idle_ctrl_c_at = clock()` and prints `"Press Ctrl+C again to exit"`. A second Ctrl+C while `(clock() - idle_ctrl_c_at) <= 3.0` exits cleanly with code `0`. Any typing, starting a prompt, waiting `> 3.0` s, or cancelling a running prompt clears `idle_ctrl_c_at`.
+- **During a running prompt (including sub-agents or `[y/N]` approval prompt):** First Ctrl+C marks `AgentState.cancelling = True` and `interrupted = True`, signals the Sub-agent Runner's cancellation event, and (if waiting at an approval prompt) treats the pending tool as denied. The loop finishes any synchronous tool, gives every unexecuted `tool_use` an `"interrupted"` error `ToolResult`, emits `loop.interrupted`, clears `cancelling`, and returns to the idle input prompt (`idle_ctrl_c_at` remains `None`). A **second** Ctrl+C received while `AgentState.cancelling` is still `True` terminates immediately with exit code `130`.
 
 **API retries (Provider Wrapper):**
 
@@ -216,14 +250,15 @@ Checks run in this fixed order. No check may be skipped or reordered by configur
 | FR-CTX | Context Manager, Provider Wrapper (summarization call) |
 | FR-PERM | Permission & Approval, Config Loader (policy loading), Tool Registry (category per entry) |
 | FR-CLI | CLI Entry Point, Display Listener |
-| FR-CFG | Config Loader |
+| FR-CFG | Config Loader, Session (in-session setting validation) |
+| FR-SESS | Session, Agent Loop (per-prompt boundaries & history repair), Display Listener (session summary) |
 | FR-LOG | Logger Listener, Event Emitter (all events pass through it) |
 | NFR-REL | Provider Wrapper (retries/backoff), Agent Loop (exception catch per tool), Event Emitter (listener exception catch) |
 | NFR-SAFE | Permission & Approval (path boundary + never-allowed), Config Loader (API key isolation) |
 | NFR-PERF | Event Emitter (synchronous, no queuing overhead), Config Loader (all validation at startup) |
 | NFR-USE | Display Listener |
 | NFR-MAINT | Tool Registry (one entry per tool), Provider Wrapper (isolated behind interface) |
-| NFR-TEST | All components accept injected dependencies: Provider Wrapper is injectable; approval-callable slot accepts a mock; Config is a plain data object |
+| NFR-TEST | All components accept injected dependencies: Provider Wrapper is injectable; approval-callable slot accepts a mock; Session accepts scripted input lines and an injectable clock |
 
 ---
 
@@ -240,6 +275,11 @@ Checks run in this fixed order. No check may be skipped or reordered by configur
 | Check order | Never-allowed → approval gate → execute | Checks embedded in each tool function | Required by FR-PERM-05 (never-allowed must not reach approval prompt); single auditable path | Permission logic lives outside the tool; path-argument names must be declared in the registry |
 | Event delivery | Synchronous, in-process, sequential listener calls | Async queue or thread pool | Approval listener is inherently synchronous (FR-EVENT-03); simpler; meets NFR-PERF-02 | Slow listeners add latency to the loop; documented risk |
 | Post-summarization above warn but below stop | Proceed without re-summarizing | Re-trigger summarization in a loop | Prevents infinite summarization loop; summarization already ran once this cycle | Context may remain above warn threshold for one more turn |
+| Interactive multi-prompt loop | Dedicated `Session` wrapping per-prompt `run_loop()` on shared `History` & `ContextManager` | Making `run_loop()` own stdin directly | Preserves `run_loop()` purity (no direct I/O) and keeps per-prompt isolation & sub-agent reuse clean | One thin orchestration layer (`session.py`) |
+| Synthetic `tool_result` repair on early stop / interrupt | Fill unexecuted `tool_use` blocks with error `tool_result` (`"interrupted"` / `"stopped: turn limit reached"`) | Stripping the assistant `tool_use` message from History | Keeps already-completed tools in the same response and satisfies Anthropic's 1:1 `tool_use`/`tool_result` rule for the next prompt | Minor loop cleanup logic |
+| Live terminal status | `rich` on TTY with automatic plain-line fallback when non-TTY | Raw ANSI escape codes everywhere | Avoids brittle cursor/escape bugs across terminals and keeps redirected/test output clean | Adds `rich` dependency |
+| Anthropic extended thinking | Disabled (not requested from API; `ThinkingBlock`s not rendered) | Enabling extended thinking | Keeps token usage predictable and out-of-scope per owner decision | No thinking-budget tuning |
+| Idle Ctrl+C double-press timer | Fixed 3.0 s window using injectable clock | Hardcoded `time.monotonic` or configurable setting | Deterministic offline tests with zero extra config surface | None |
 
 ---
 

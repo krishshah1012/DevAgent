@@ -8,13 +8,15 @@
 | 2 | Remaining tools + full Permission & Approval | Done | 2026-11-30 |
 | 3 | Context Manager (token tracking + summarization) | Done | 2026-11-30 |
 | 4 | Sub-agents (runner, fan-out, cancellation) | Done | 2026-11-30 |
-| 5 | Complete display (all events + final summary + shutdown paths) | Not started | – |
-| 6 | Hardening (retries, edge cases, integration tests) | Not started | – |
+| 4.5 | Interactive Session runner, per-prompt loop & history repair | Not started | – |
+| 4.6 | In-session settings slash commands & two-stage Ctrl+C | Not started | – |
+| 5 | Live status display (`rich` + plain fallback), interim text & shutdown paths | Not started | – |
+| 6 | Hardening (retries, edge cases, interactive integration tests) | Not started | – |
 
 ## Current Position
 
-- **Active task:** None – Task 4 is complete.
-- **Next task:** Task 5 – Complete display (all events + final summary + shutdown paths).
+- **Active task:** None – Task 4 is complete (spec updated for interactive session change request).
+- **Next task:** Task 4.5 – Interactive Session runner, per-prompt loop & history repair.
 
 ## Decision Log
 
@@ -29,7 +31,7 @@
 
 8. 2026-11-30 | Task 1 (bug fix post-completion) | Decision: fix `loop.finished` display order — print model text reply before the summary box | Reason: `display.py` was printing `Agent: <text>` after `_print_final_summary()`, so the agent's answer appeared below the ══ box, violating FR-CLI-02 ("model's text reply shown with that turn"). Fix: in the `loop.finished` handler, `print(f"\nAgent: {msg}")` is now called before `_print_final_summary()`. | Alternative considered: emit a separate `loop.text_response` event from the loop so the display can print text at `loop.api_response` time (deferred to Task 5 if needed)
 
-9. 2026-11-30 | Task 2 | Decision: `PermissionChecker.check()` receives `emitter` as an optional 5th parameter (default `None`) | Reason: the loop is the event-emission authority per architecture §2; P&A must emit `tool.approval_requested` and `tool.approved` without coupling to loop internals — passing `emitter` in makes the dependency explicit while `None` default preserves backward compatibility with all existing Phase 1 tests that do not pass it | Alternative considered: have the loop emit these events itself after getting the approval result — rejected because the checker cannot distinguish "denied at gate" from "skip-approval approved" after the fact.
+9. 2026-11-30 | Task 2 | Decision: `PermissionChecker.check()` receives `emitter` as an optional 5th parameter (default `None`) | Reason: the loop is the event-emission authority per architecture section 2; P&A must emit `tool.approval_requested` and `tool.approved` without coupling to loop internals — passing `emitter` in makes the dependency explicit while `None` default preserves backward compatibility with all existing Phase 1 tests that do not pass it | Alternative considered: have the loop emit these events itself after getting the approval result — rejected because the checker cannot distinguish "denied at gate" from "skip-approval approved" after the fact.
 
 10. 2026-11-30 | Task 2 | Decision: `run_shell_command` uses `/bin/sh -c` on POSIX, `shell=True` on Windows (dev-only deviation D1) | Reason: C4 specifies `/bin/sh`; Windows does not have `/bin/sh`; a `shell=True` subprocess with the command string as the first positional arg is the simplest Windows-compatible equivalent | Alternative considered: `cmd.exe /c` explicitly — rejected because it uses a different escape model and would need separate testing.
 
@@ -41,9 +43,9 @@
 
 14. 2026-11-30 | Task 2 (bug fix) | Decision: determine approval category from `config.approval_required` in both `cli._build_registry(config)` and `PermissionChecker.check()` Step 4 | Reason: FR-PERM-02 requires `approval_required` in config to override default tool classifications (`approval_required = []` lets `write_file` run without prompting); reading a hardcoded `ToolEntry.approval_category` ignored `config.approval_required`. Updating both keeps `ToolRegistry` accurate for inspection and guarantees direct `PermissionChecker.check()` callers respect `config.approval_required` | Alternative considered: derive category only in `_build_registry` — rejected because unit tests passing a default `ToolEntry` with a custom `Config` would still prompt.
 
-15. 2026-11-30 | Task 3 | Decision: when history remains `>= context_warn_pct` (and `< context_stop_pct`) after summarization, proceed without re-summarizing and emit a visible `context.warn` event | Reason: architecture §4.4 and `task.md` take precedence over the earlier wording of `FR-CTX-07` to prevent infinite summarization loops; `FR-CTX-07` in `requirements.md` updated to SHOULD | Alternative considered: loop or drop turns to force `< context_warn_pct`.
+15. 2026-11-30 | Task 3 | Decision: when history remains `>= context_warn_pct` (and `< context_stop_pct`) after summarization, proceed without re-summarizing and emit a visible `context.warn` event | Reason: architecture section 4.4 and `task.md` take precedence over the earlier wording of `FR-CTX-07` to prevent infinite summarization loops; `FR-CTX-07` in `requirements.md` updated to SHOULD | Alternative considered: loop or drop turns to force `< context_warn_pct`.
 
-16. 2026-11-30 | Task 3 | Decision: on summarization failure, keep history unchanged; proceed if `< context_stop_pct`, stop cleanly with `context.limit_reached` and exit 1 if `>= context_stop_pct`; add `pct_before` and `pct_after` to `context.summarized` payload and display them | Reason: architecture §4.4 / `task.md` specify preserving history on summarization failure (no turn-dropping fallback), while `pct_before`/`pct_after` make compression impact visible in display and logs (`FR-EVENT-02` updated) | Alternative considered: drop oldest turns on summarization failure (explicitly rejected by user).
+16. 2026-11-30 | Task 3 | Decision: on summarization failure, keep history unchanged; proceed if `< context_stop_pct`, stop cleanly with `context.limit_reached` and exit 1 if `>= context_stop_pct`; add `pct_before` and `pct_after` to `context.summarized` payload and display them | Reason: architecture section 4.4 / `task.md` specify preserving history on summarization failure (no turn-dropping fallback), while `pct_before`/`pct_after` make compression impact visible in display and logs (`FR-EVENT-02` updated) | Alternative considered: drop oldest turns on summarization failure (explicitly rejected by user).
 
 17. 2026-11-30 | Task 3 | Decision: fail fast without retries on HTTP 400 (`BadRequestError`) and all non-429 4xx errors in `AnthropicProvider`, and handle `"prompt too long"` in `run_loop()` by emitting `context.limit_reached`, displaying an NFR-USE-01 message, and returning exit code 1 | Reason: retrying a 400 `"prompt too long"` wastes time on an identical doomed payload; only 429, 5xx, and network errors are transient (`architecture.md` retry table updated) | Alternative considered: summarize-and-retry on 400 (rejected by user).
 
@@ -56,6 +58,8 @@
 21. 2026-11-30 | Task 4 | Decision: build sub-agent `Config` copies via `dataclasses.replace(config, is_subagent=True, approval_required=())` with a read-only `ToolRegistry` (`read_file`, `list_directory`, `search_files`) | Reason: ensures sub-agents share the parent's model, context limits, and `working_dir` (`FR-SUB-07`, `FR-SUB-08`) while never blocking on an interactive approval gate even if a parent config overrode `approval_required` (`FR-SUB-02`, `task.md` line 300); Step 3 recursion guard and omitted tool schemas both block `write_file`, `run_shell_command`, and `create_sub_agent` | Alternative considered: keep `config.approval_required` on sub-agent (risks denying `read_file` with no approval gate).
 
 22. 2026-11-30 | Task 4 | Decision: add a `threading.Lock` around `MockProvider.complete()` and update `test_phase2.py`'s Phase 2 registry test to `.issubset` after `create_sub_agent` completed the 6-tool registry | Reason: `MockProvider._index += 1` would race under concurrent sub-agent threads without a lock, and `cli._build_registry()` now registers all 6 tools per `FR-TOOL-01` (verified exactly in `test_phase4.py`) | Alternative considered: remove the Phase 2 registry test (forbidden).
+
+23. 2026-12-01 | Change Request (post-Task 4) | Decision: shift from single-task CLI to an interactive multi-prompt Session sharing History and ContextManager; split Task 4.5 (Session runner, per-prompt loop refactor, `/compact`/`/clear`/`/context`/`/exit`, valid-API `tool_result` repair on `max_turns`/interrupt) from Task 4.6 (`/model`/`/max-turns`/`/yes [on|off]`/`/settings`/`/help`, 3 s injectable idle double-Ctrl+C vs active cancel/130 force-quit, end-of-session summary); redefine Task 5 to use `rich` on TTY with plain-line non-TTY fallback, no turn numbers, interim text, `agent_id` labels, and quiet per-prompt footer; exclude extended thinking and persistence | Reason: owner change request; splitting Task 4.5 and 4.6 keeps each implementation session focused on one coherent layer and test suite | Alternative considered: one combined Task 4.5 (rejected as too large for one clean diff).
 
 ## Deviations
 
@@ -72,12 +76,23 @@ D2. **Summary message role (`role="user"`)** – `task.md` Task 3 notes replacin
 
 *(Empty – no open questions blocking Task 5.)*
 
-## Notes for the Next Agent (Task 5)
+## Notes for the Next Agent (Task 4.5)
 
 **How sub-agents work (plain-English summary):**
 When the model requests one or more `create_sub_agent` calls in a response, the parent loop collects all of them into a batch instead of running them one by one. A Sub-agent Runner launches each task in its own worker thread, using a semaphore to cap how many run at the same time (`max_subagent_concurrency`) while any extra requests wait for a free slot. Every sub-agent gets a clean, empty conversation history, its own context tracker, a private internal event emitter, and a strictly read-only toolset (`read_file`, `list_directory`, `search_files`), with a guard blocking nested sub-agents. When all workers finish (or hit a turn/error/cancel limit), their final answers—or structured error objects if one failed—are returned to the parent in exact request order, and their token counts are added to the session totals without shrinking or filling the parent's own context window.
 
-**What Task 5 relies on from Tasks 1–4:**
+**What Task 4.5 & Task 5 rely on from Tasks 1–4:**
 - `subagent.started`, `subagent.finished`, and `subagent.failed` events are already emitted on the parent `EventEmitter` (with `agent_id`, `task`, and `result`/`error` in the payload) and already subscribed to `display.handle` in `cli.py`.
 - `EventEmitter.emit()` uses a `threading.RLock`, so `DisplayListener` prints from concurrent workers will not interleave.
 - Sub-agent SIGINT cancellation (`cancel_event` in `run_loop` and `SubAgentRunner`) is wired and returns exit code `130`.
+
+**Source modules affected by the interactive session change request:**
+- New: `src/devagent/session.py` (`Session` loop, slash commands, idle/active Ctrl+C state, injectable `input_fn` & `clock`).
+- Modified (Task 4.5): `src/devagent/models.py` (`SessionState`, `AgentState.cancelling`), `src/devagent/context.py` (`clear_current_context()`), `src/devagent/loop.py` (accept shared `history`, emit `loop.assistant_text`, repair unexecuted `tool_use` blocks with synthetic `"stopped: turn limit reached"` / `"interrupted"` `ToolResult`s), `src/devagent/cli.py` (optional `task` arg `nargs="?"`, launch `Session`).
+- Modified (Task 4.6): `src/devagent/config.py` (factor reusable `validate_model` / `validate_max_turns` helpers), `src/devagent/session.py` (settings slash commands, two-stage Ctrl+C, quit summary), `src/devagent/listeners/display.py` (Ctrl+C during `approval_prompt` cancels prompt).
+- Modified (Task 5): `pyproject.toml` (add `rich`), `src/devagent/listeners/display.py` (remove turn numbers, `rich` live status + non-TTY plain fallback, approval pause, 1-line finished actions with `agent_id`, interim text, quiet footer).
+
+**Existing tests expected to change (and why each change is legitimate):**
+- `tests/test_loop.py` (`TestTurnLimit::test_max_turns_emits_turn_limit_reached`, `TestSIGINT::test_interrupted_flag_before_dispatch_exits_130`): legitimately check new per-prompt behavior where `max_turns` and interrupts repair unexecuted `tool_use` blocks in `history` and return control to `Session` instead of exiting the process (`FR-LOOP-04`, `FR-SESS-05`, `FR-SESS-07`).
+- `tests/test_phase2.py` (`TestApprovalPromptDisplay::test_empty_input_and_keyboard_interrupt_deny`): Task 4.6 legitimately expands Ctrl+C at `approval_prompt` to also signal prompt cancellation (`FR-CLI-03`).
+- `tests/test_phase3.py` (`TestSummarizationWalkAndPercentages::test_summarized_event_and_display_include_pct_before_and_after`, `TestLoopIntegrationAndPromptTooLong::test_prompt_too_long_in_loop_emits_limit_reached_and_exits_1`): Task 5 legitimately updates `DisplayListener` terminal phrasing (no turn numbers / `rich` live status + plain fallback / quit summary), while `run_loop` return behavior at `context_stop_pct` keeps `Session` open (`FR-CTX-08`, `FR-CLI-02`, `FR-SESS-08`).

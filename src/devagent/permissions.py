@@ -1,7 +1,7 @@
 """DevAgent — Permission & Approval (Task 2: full pipeline).
 
-Implements the 7-step check from architecture §4.2 in the fixed order
-documented in architecture §6.  No step may be skipped or reordered.
+Implements the 7-step check from architecture section 4.2 in the fixed order
+documented in architecture section 6.  No step may be skipped or reordered.
 
 Steps:
   1. Path boundary — resolve paths; reject if outside working_dir (NFR-SAFE-01)
@@ -50,7 +50,7 @@ class PermissionChecker:
         entry: ToolEntry | None,
         emitter: "EventEmitter | None" = None,
     ) -> tuple[bool, ToolResult | None]:
-        """Run the 7-step permission pipeline in fixed order (architecture §4.2).
+        """Run the 7-step permission pipeline in fixed order (architecture section 4.2).
 
         Returns (approved: bool, denial_result: ToolResult | None).
         If approved is True, denial_result is None.
@@ -175,7 +175,7 @@ def _check_never_allowed_shell(command: str, config: Config) -> ToolResult | Non
     Returns None if allowed, or a denial ToolResult if blocked.
     This check runs BEFORE the approval gate (NFR-SAFE-03).
     shell_blocklist entries can only add restrictions; they cannot relax
-    the built-in sudo or path-boundary rules (architecture §6).
+    the built-in sudo or path-boundary rules (architecture section 6).
     """
     stripped = command.lstrip()
 

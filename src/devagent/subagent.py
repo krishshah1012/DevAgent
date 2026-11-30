@@ -2,7 +2,7 @@
 
 Executes batches of read-only research sub-agents concurrently in worker
 threads bounded by config.max_subagent_concurrency (FR-SUB-01..09,
-architecture §4.3, §5).
+architecture section 4.3, section 5).
 
 Each worker runs a full Agent Loop with:
   • Its own empty History and its own ContextManager

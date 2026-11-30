@@ -1,4 +1,4 @@
-﻿# DevAgent â€” Implementation Tasks
+# DevAgent - Implementation Tasks
 
 ## How to Use This File
 
@@ -19,12 +19,12 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
 
 **Data structures** (all defined in Task 1):
 - `Config`: one field per setting in FR-CFG-02, plus `working_dir: Path`, `api_key: str`, `is_subagent: bool = False`
-- `Message`: `role: str`, `content: str | list` â€” matches the Anthropic messages format exactly
+- `Message`: `role: str`, `content: str | list` - matches the Anthropic messages format exactly
 - `ToolUseBlock`: `id: str`, `name: str`, `input: dict`
 - `ModelResponse`: `content_blocks: list`, `input_tokens: int`, `output_tokens: int`, `cache_read_input_tokens: int`
 - `ToolResult`: `tool_use_id: str`, `content: str`, `is_error: bool`
 - `Event`: `name: str`, `turn: int | None`, `timestamp: str` (ISO 8601), `payload: dict`
-- `UsageTotals`: `input_tokens: int`, `output_tokens: int` â€” mutable, owned by Context Manager
+- `UsageTotals`: `input_tokens: int`, `output_tokens: int` - mutable, owned by Context Manager
 - `AgentState`: `turn: int`, `interrupted: bool`, `stop_reason: str | None`
 
 **Tool registry entry shape** (defined in Task 1, used in Tasks 2 and 4):
@@ -47,13 +47,13 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
 
 ---
 
-## Task 1 â€” Tracer bullet: working end-to-end path with one tool and a mock provider
+## Task 1 - Tracer bullet: working end-to-end path with one tool and a mock provider
 
 **Outcome:** `devagent "read requirements.md"` runs against a real or mock API, reads the file, prints what it's doing, and exits with code 0. The project is installable, the test harness is in place, and every shared data structure and contract is defined. All subsequent tasks build on this without reshaping any of these foundations.
 
 **Depends on:** nothing
 
-**Covers:** FR-CFG-01..06, FR-LOOP-01..08, FR-TOOL-01..02, FR-TOOL-09 (path check only), FR-EVENT-01..02 (all events except context.* and subagent.*), FR-EVENT-05, FR-CLI-01, FR-CLI-04, FR-CLI-06, FR-LOG-01..04, NFR-SAFE-02, NFR-MAINT-02, NFR-TEST-01, NFR-PERF-02, C2 (Python version check). Architecture Â§1 (overview), Â§2 (all components as stubs or first implementations), Â§3 (all data structures), Â§4.1 (normal turn â€” basic).
+**Covers:** FR-CFG-01..06, FR-LOOP-01..08, FR-TOOL-01..02, FR-TOOL-09 (path check only), FR-EVENT-01..02 (all events except context.* and subagent.*), FR-EVENT-05, FR-CLI-01, FR-CLI-04, FR-CLI-06, FR-LOG-01..04, NFR-SAFE-02, NFR-MAINT-02, NFR-TEST-01, NFR-PERF-02, C2 (Python version check). Architecture Âsection 1 (overview), Âsection 2 (all components as stubs or first implementations), Âsection 3 (all data structures), Âsection 4.1 (normal turn - basic).
 
 **Build:**
 
@@ -61,7 +61,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
 
 - **All shared data structures:** Define every type listed under "Shared Contracts" above as dataclasses or typed named tuples in `src/devagent/models.py`. These are the contracts all tasks use; get the field names and types right now.
 
-- **System prompt constant:** `src/devagent/prompts.py` â€” `SYSTEM_PROMPT` string with `{working_dir}` placeholder. Include all four rules from the Q&A. This is the only place the prompt lives.
+- **System prompt constant:** `src/devagent/prompts.py` - `SYSTEM_PROMPT` string with `{working_dir}` placeholder. Include all four rules from the Q&A. This is the only place the prompt lives.
 
 - **Config Loader** (`src/devagent/config.py`):
   - Searches for config file in the order: `--config` path â†’ `devagent.toml` in cwd â†’ `~/.config/devagent/config.toml`. Missing file (when not explicitly named by `--config`) is not an error.
@@ -88,7 +88,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
   - Accepts: task description (str), `Config`, event emitter, provider, tool registry (dict of name â†’ ToolEntry), permission checker (callable; stub in this task: auto-approve everything, path boundary only), context manager (object; stub in this task: returns `context_pct=0.0`, `session_input_tokens=0`, `session_output_tokens=0` from every call, never triggers summarization).
   - Builds initial history: one user message with the task description.
   - System prompt: `SYSTEM_PROMPT.format(working_dir=config.working_dir)`.
-  - Turn cycle (architecture Â§4.1): emit `loop.turn_started` â†’ (stub) context pre-call check â†’ emit `loop.api_request` â†’ call provider â†’ update context manager â†’ emit `loop.api_response` (with `context_pct`, `session_input_tokens`, `session_output_tokens`) â†’ dispatch tool calls sequentially â†’ append all ToolResults to history â†’ next turn.
+  - Turn cycle (architecture Âsection 4.1): emit `loop.turn_started` â†’ (stub) context pre-call check â†’ emit `loop.api_request` â†’ call provider â†’ update context manager â†’ emit `loop.api_response` (with `context_pct`, `session_input_tokens`, `session_output_tokens`) â†’ dispatch tool calls sequentially â†’ append all ToolResults to history â†’ next turn.
   - Stop: no tool calls in response â†’ emit `loop.finished`, exit 0. Turn count = `max_turns` â†’ emit `loop.turn_limit_reached`, exit 0.
   - SIGINT: install a `signal.signal(SIGINT, ...)` handler that sets `AgentState.interrupted = True`. At the start of each tool dispatch, check the flag; if set, emit `loop.interrupted` and exit 130. Do not kill mid-tool.
   - Tool dispatch: for each tool_use block, call permission checker â†’ if approved, call tool function; if denied, produce error ToolResult. Wrap tool execution in try/except: uncaught exception â†’ `ToolResult(is_error=True, content=str(exception))`, loop continues. Unknown tool name â†’ `ToolResult(is_error=True, content="unknown tool: <name>")`.
@@ -104,7 +104,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
   - File not found or permission error â†’ `ToolResult(is_error=True, content="<clear error message>")`.
 
 - **Permission & Approval stub** (`src/devagent/permissions.py`):
-  - In this task: implement only the path boundary check (architecture Â§6, step 2): resolve path args via `os.path.realpath()`, reject if outside `config.working_dir`. Return denied ToolResult if violated. Otherwise, auto-approve.
+  - In this task: implement only the path boundary check (architecture Âsection 6, step 2): resolve path args via `os.path.realpath()`, reject if outside `config.working_dir`. Return denied ToolResult if violated. Otherwise, auto-approve.
   - Approval gate slot: defined as an attribute that holds one callable or `None`. Default to `None` (deny when empty). Do not implement the full 7-step pipeline yet; that is Task 2.
 
 - **Context Manager stub** (`src/devagent/context.py`):
@@ -121,7 +121,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
 - **CLI entry point** (`src/devagent/cli.py`):
   - `main()` function: parse `devagent "<task>" [--model M] [--max-turns N] [--yes] [--config PATH]`.
   - Load `Config` via Config Loader. Exit 1 on any config error.
-  - Wire: create Event Emitter, register Display Listener (observer) and Logger Listener (observer). Create Provider Wrapper (real Anthropic or mock if `--dry-run` is passed â€” only add this flag for development convenience, not part of requirements). Create tool registry with `read_file`. Create permission stub. Create context stub. Run Agent Loop.
+  - Wire: create Event Emitter, register Display Listener (observer) and Logger Listener (observer). Create Provider Wrapper (real Anthropic or mock if `--dry-run` is passed - only add this flag for development convenience, not part of requirements). Create tool registry with `read_file`. Create permission stub. Create context stub. Run Agent Loop.
   - `sys.exit()` with the code the loop returns.
 
 **Do NOT build:**
@@ -153,13 +153,13 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
 
 ---
 
-## Task 2 â€” Full tool set and Permission & Approval system
+## Task 2 - Full tool set and Permission & Approval system
 
 **Outcome:** All five tools work. Write and shell operations require approval before executing. The path-boundary, sudo, and blocklist checks run before any prompt is shown. Approvals are interactive (y/n in the terminal), with the first 20 lines of new content shown for `write_file`. Skip-approval mode bypasses prompts but not safety checks.
 
 **Depends on:** Task 1
 
-**Covers:** FR-TOOL-03..09, FR-TOOL-01 (complete), FR-PERM-01..05, FR-EVENT-03..04, NFR-SAFE-01, NFR-SAFE-03, NFR-MAINT-01, NFR-USE-02, NFR-TEST-02, NFR-TEST-03. Architecture Â§4.2 (full), Â§6 (steps 2â€“5).
+**Covers:** FR-TOOL-03..09, FR-TOOL-01 (complete), FR-PERM-01..05, FR-EVENT-03..04, NFR-SAFE-01, NFR-SAFE-03, NFR-MAINT-01, NFR-USE-02, NFR-TEST-02, NFR-TEST-03. Architecture Âsection 4.2 (full), Âsection 6 (steps 2â€“5).
 
 **Build:**
 
@@ -174,7 +174,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
 
 - **Register all five tools** in the Tool Registry with their correct `approval_category` and `path_arg_names`. `read_file`: category=auto, path_args=["path"]. `write_file`: category=requires, path_args=["path"]. `list_directory`: category=auto, path_args=["path"]. `search_files`: category=auto, path_args=["directory"]. `run_shell_command`: category=requires, path_args=[].
 
-- **Full Permission & Approval pipeline** (replace stub in `src/devagent/permissions.py`). Implement all 7 steps from architecture Â§4.2 in order:
+- **Full Permission & Approval pipeline** (replace stub in `src/devagent/permissions.py`). Implement all 7 steps from architecture Âsection 4.2 in order:
   1. Path boundary: resolve each name in `path_arg_names` from the registry entry via `os.path.realpath()`; reject if outside `config.working_dir`. Return error ToolResult; emit `tool.denied`. Symlinks are followed to their target.
   2. Never-allowed shell patterns (`run_shell_command` only): command string starts with `"sudo"` â†’ blocked; command string starts with any prefix in `config.shell_blocklist` â†’ blocked. Return error ToolResult with specific reason; emit `tool.denied`. Never reached by user for approval.
   3. Recursion guard (`create_sub_agent` only): if `config.is_subagent` is True â†’ return error ToolResult; emit `tool.denied`. (Stub for now; `create_sub_agent` is added in Task 4.)
@@ -218,19 +218,19 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
 
 ---
 
-## Task 3 â€” Context Manager: token tracking, summarization, and context display
+## Task 3 - Context Manager: token tracking, summarization, and context display
 
 **Outcome:** After every turn, the terminal shows the real context percentage and the session's cumulative input and output token counts. When context approaches the limit, the agent summarises old history. If the limit is still exceeded after summarisation, the agent stops cleanly with exit code 1. Sub-agent tokens are counted from Task 4 onward.
 
 **Depends on:** Tasks 1, 2
 
-**Covers:** FR-CTX-01..08, FR-EVENT-02 (`loop.api_response` session token fields, `context.*` events), FR-LOG-05, FR-CLI-02 (context and token display). Architecture Â§3 (UsageTotals), Â§4.4 (full), Â§5 (context edge cases).
+**Covers:** FR-CTX-01..08, FR-EVENT-02 (`loop.api_response` session token fields, `context.*` events), FR-LOG-05, FR-CLI-02 (context and token display). Architecture Âsection 3 (UsageTotals), Âsection 4.4 (full), Âsection 5 (context edge cases).
 
 **Build:**
 
 - **Full Context Manager** (replace no-op bodies in `src/devagent/context.py`):
   - `record(input_tokens, output_tokens, cache_read_input_tokens)`: add all three to `UsageTotals.input_tokens`; add `output_tokens` to `UsageTotals.output_tokens`. Compute `context_pct = (input_tokens + cache_read_input_tokens + output_tokens) / usable_window * 100` where `usable_window = config.context_window - config.max_output_tokens_reserved`. Store last response's token counts for the pre-call estimate.
-  - `add_subagent_tokens(input_tokens, output_tokens)`: add directly to `UsageTotals` (no context_pct update â€” these tokens already happened).
+  - `add_subagent_tokens(input_tokens, output_tokens)`: add directly to `UsageTotals` (no context_pct update - these tokens already happened).
   - `check(history, new_tool_result_chars, emitter, provider) â†’ str`:
     - Compute `context_pct` from stored last-response tokens.
     - If `context_pct >= context_stop_pct`: emit `context.limit_reached`; return `"stop"`.
@@ -242,7 +242,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
     - Emit `context.summarizing`.
     - Call `provider.complete(prefix_messages, tool_schemas=[], system_prompt=SUMMARIZATION_PROMPT)` where `SUMMARIZATION_PROMPT` is a constant in `src/devagent/prompts.py` (not `SYSTEM_PROMPT`; a separate summarization-only constant). The prompt must instruct the model to preserve: current task, important file paths, decisions made, unresolved errors (FR-CTX-06).
     - **Success**: replace the prefix slice in the history list with one user message whose content is the summary text. Emit `context.summarized` with `messages_removed` and `summary_length_tokens` (approximate: `len(summary_text) // 4`).
-    - **Failure** (provider raises any error): log warning via emitter (use `tool.error` or a plain print to stderr â€” do not crash). Keep history unchanged. If `context_pct < context_stop_pct`, proceed.
+    - **Failure** (provider raises any error): log warning via emitter (use `tool.error` or a plain print to stderr - do not crash). Keep history unchanged. If `context_pct < context_stop_pct`, proceed.
     - **Post-summarisation still above warn but below stop**: proceed without re-summarising this cycle (do not loop).
 
 - **Wire real Context Manager into the loop** (`src/devagent/loop.py`):
@@ -256,7 +256,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
   - On `context.warn`: print a warning line with the current percentage and the warn threshold.
   - On `context.summarizing`: print "Summarising conversation history...".
   - On `context.summarized`: print how many messages were replaced and the approximate summary length.
-  - On `context.limit_reached`: print the reason clearly â€” the display listener will also receive the final summary request from `loop.finished` or equivalent; make sure the final summary is printed here too.
+  - On `context.limit_reached`: print the reason clearly - the display listener will also receive the final summary request from `loop.finished` or equivalent; make sure the final summary is printed here too.
 
 **Do NOT build:**
 - Sub-agent token aggregation (that is `add_subagent_tokens` wired from Task 4; the method exists but is not called yet).
@@ -279,13 +279,13 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
 
 ---
 
-## Task 4 â€” Sub-agents: parallel read-only research workers
+## Task 4 - Sub-agents: parallel read-only research workers
 
 **Outcome:** The model can call `create_sub_agent` to start one or more independent research workers. Up to `max_subagent_concurrency` run in parallel; the rest queue. Each worker has its own history, can only read files, and cannot spawn further sub-agents. When all workers in a response finish, the parent continues. Ctrl+C cancels in-flight workers and exits cleanly.
 
 **Depends on:** Tasks 1, 2, 3
 
-**Covers:** FR-SUB-01..09, FR-TOOL-10, FR-EVENT-02 (`subagent.*` events), FR-LOOP-09 (sub-agent cancellation), FR-PERM-01 (`create_sub_agent` auto-approved). Architecture Â§4.3 (full), Â§5 (concurrency and error handling â€” sub-agent section).
+**Covers:** FR-SUB-01..09, FR-TOOL-10, FR-EVENT-02 (`subagent.*` events), FR-LOOP-09 (sub-agent cancellation), FR-PERM-01 (`create_sub_agent` auto-approved). Architecture Âsection 4.3 (full), Âsection 5 (concurrency and error handling - sub-agent section).
 
 **Build:**
 
@@ -295,7 +295,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
   - Submits all tasks to a `concurrent.futures.ThreadPoolExecutor`. Each thread:
     1. Acquires the semaphore.
     2. Checks the cancellation event; if set, releases semaphore and returns a cancellation `SubAgentResult`.
-    3. Builds a `Config` copy with `is_subagent=True`. Builds a **private** Event Emitter (no external listeners registered â€” sub-agent events are isolated).
+    3. Builds a `Config` copy with `is_subagent=True`. Builds a **private** Event Emitter (no external listeners registered - sub-agent events are isolated).
     4. Builds a read-only tool registry: `read_file`, `list_directory`, `search_files` only. No `write_file`, no `run_shell_command`, no `create_sub_agent`.
     5. Runs a full Agent Loop instance with the sub-agent config, private emitter, provider, and read-only registry. Permission checker stub: auto-approve + path boundary check only (no approval gate needed since all tools are auto-approved).
     6. On completion: releases semaphore, returns `SubAgentResult(final_answer=last_text_response, input_tokens=..., output_tokens=..., error=None)`.
@@ -340,149 +340,237 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
    - Token aggregation: sub-agent tokens appear in parent's UsageTotals after the batch.
 2. Run: `devagent "summarise the content of requirements.md and architecture.md in parallel"`. The model should call `create_sub_agent` twice. Both workers run. Parent receives two results. Exit 0.
 
-**Hand-off notes for Task 5:**
-- `subagent.started/finished/failed` events are emitted on the parent's emitter but nothing renders them yet. Task 5 adds display for them.
-- Sub-agent cancellation on SIGINT is wired. Task 5 verifies the display output for the interrupted path.
+**Hand-off notes for Task 4.5:**
+- `subagent.started/finished/failed` events carry `agent_id` and are emitted on the parent's emitter. Task 5 adds display for them.
+- Sub-agent cancellation on SIGINT (`cancel_event` in `run_loop` and `SubAgentRunner`) is wired. Task 4.5 & Task 4.6 build multi-prompt Session support and two-stage Ctrl+C on top of this.
 
 ---
 
-## Task 5 â€” Complete display and all shutdown paths
+## Task 4.5 — Interactive Session Runner, Per-Prompt Loop & History Repair
 
-**Outcome:** Every event the agent can emit has a rendered output in the terminal. The final summary always prints all five required fields (FR-CLI-05). Every shutdown path (task complete, turn limit, context limit, interrupted, fatal error) exits with the correct code and displays the reason clearly.
+**Outcome:** Running `devagent` opens an interactive session (or runs `devagent "<task>"` as prompt 1 and stays open). History, `ContextManager`, and token totals persist across prompts. Reaching `max_turns` or `context_stop_pct` stops only the active prompt cleanly and keeps valid API history; `/compact`, `/clear`, `/context`, `/exit`, and Ctrl+D work. Sessions can be driven offline in tests with injected input lines and a mock provider.
 
-**Depends on:** Tasks 1, 2, 3, 4
+**Depends on:** Tasks 1–4
 
-**Covers:** FR-CLI-02 (complete), FR-CLI-05, FR-CLI-06, FR-LOOP-09 (exit 130 display), FR-EVENT-02 (subagent.* display), NFR-USE-01 (error message quality, all paths). Architecture Â§4.5 (all shutdown rows).
+**Covers:** FR-LOOP-01..04 (multi-prompt), FR-LOOP-08 (`loop.assistant_text`), FR-CTX-08 (stay in session), FR-CLI-01, FR-SESS-01, FR-SESS-04, FR-SESS-05, FR-SESS-08 (non-SIGINT parts), NFR-TEST-04. Architecture §2 (Session), §3 (`SessionState`), §4.5, §4.6.
 
 **Build:**
 
-- **Display Listener additions** (`src/devagent/listeners/display.py`):
-  - On `subagent.started(task)`: print "Starting sub-agent: {task[:80]}".
-  - On `subagent.finished(task, result)`: print "Sub-agent done: {task[:60]} â†’ {len(result)} chars".
-  - On `subagent.failed(task, error)`: print "Sub-agent failed: {task[:60]} â€” {error}".
-  - On `loop.interrupted`: print "Interrupted. Stopping after current operation." Then print the final summary.
-  - On fatal error (the loop raises and the CLI catches it): the CLI calls a `display.print_fatal(reason)` function before exiting. This must name the cause, state that the agent is stopping, and name the resource involved (NFR-USE-01).
-  - **Final summary** (called on `loop.finished`, `loop.turn_limit_reached`, `loop.interrupted`, `context.limit_reached`, and fatal error path in CLI):
-    - Print a clear separator line.
-    - Reason for stopping (one of: "Task complete", "Turn limit reached", "Context limit reached", "Interrupted by user", "Fatal error: {reason}").
-    - Total turns completed.
-    - Cumulative input tokens (from last `loop.api_response` payload's `session_input_tokens`).
-    - Cumulative output tokens (from last `loop.api_response` payload's `session_output_tokens`).
-    - Final context percentage (from last `loop.api_response` payload's `context_pct`; 0.0 if no turn completed).
-    - The Display Listener must store the last `loop.api_response` payload to have these values available when the final event fires.
+- **Shared & context state updates** (`src/devagent/models.py`, `src/devagent/context.py`):
+  - Add `SessionState` dataclass in `src/devagent/models.py` (`history`, `config`, `prompts_completed`, `idle_ctrl_c_at`, `in_prompt`). Add `cancelling: bool = False` to `AgentState`.
+  - Add `ContextManager.clear_current_context()` in `src/devagent/context.py`: resets `_last_input`, `_last_output`, `_last_cache_read` to `0` so `context_pct()` returns `0.0%` after `/clear` while leaving `UsageTotals` untouched (`FR-SESS-04`).
 
-- **Error message quality pass:** review every user-visible message in Display Listener and in the CLI error paths (Config Loader errors, Provider fatal error). Each message must name: (1) specific cause, (2) what the agent will do next, (3) file/command/setting involved where applicable (NFR-USE-01). Rewrite any message that does not meet all three criteria.
+- **Per-prompt Agent Loop refactor** (`src/devagent/loop.py`):
+  - Accept optional shared `history: list[Message] | None = None` so `Session` passes its persistent history across prompts (creating a fresh list only if `None`, preserving standalone/sub-agent callers).
+  - Append `Message(role="user", content=task)` for the current prompt; reset `AgentState(turn=0, interrupted=False)` per prompt.
+  - Emit `loop.assistant_text` when an API response contains non-empty text alongside `tool_use` blocks.
+  - On `state.turn >= config.max_turns` when the response contains `tool_use` blocks: do NOT execute those tools; append one `user` message containing synthetic error `ToolResult`s (`"stopped: turn limit reached"`) for every unexecuted `tool_use_id` (`FR-LOOP-04`, `FR-SESS-05`).
+  - On interrupt before/during tool dispatch: append synthetic `"interrupted"` error `ToolResult`s for any `tool_use` blocks in the current response that did not run (including queued sub-agents if cancelled before completion) so history stays 1:1 valid for the next prompt (`FR-SESS-05`).
+  - Keep `FatalProviderError` (including HTTP 401) raising out to `Session`/CLI.
 
-- **Exit code verification**: confirm in the CLI entry point that all five shutdown triggers produce the correct exit codes: 0 for complete/turn-limit, 1 for context-limit/fatal-error, 130 for SIGINT.
+- **Interactive Session Runner** (`src/devagent/session.py`):
+  - `Session` class accepting `config`, `provider`, `emitter`, `registry`, `permission_checker`, `context_manager`, optional `initial_task: str | None = None`, injectable `input_fn: Callable[[], str] | None = None` (or `input_lines: Iterable[str]`), and injectable `clock: Callable[[], float] = time.monotonic` (`NFR-TEST-04`).
+  - Emit `session.started` on start and `session.finished` on clean exit (`0`).
+  - Run `initial_task` first if provided; then loop reading lines from `input_fn`:
+    - Skip empty whitespace lines.
+    - Handle `/exit` and `EOFError` (Ctrl+D) → emit `session.finished`, return `0`.
+    - Handle `/context` → print current `context_pct()` and `session_input_tokens` / `session_output_tokens`.
+    - Handle `/compact` → run summarization immediately (`FR-SESS-04`); if too few turns (`cut_idx == 0`), print one plain sentence and leave history unchanged.
+    - Handle `/clear` → clear `history[:]`, call `context_manager.clear_current_context()`, keep `UsageTotals`, `prompts_completed`, and settings intact.
+    - Regular prompts → run `run_loop(...)` with `SessionState.history` and active `SessionState.config`; increment `prompts_completed`; on `max_turns` print one plain stop sentence and stay open; on `context_stop_pct` print one plain sentence suggesting `/compact` or `/clear` and stay open; on `FatalProviderError` (401) print error and return exit `1`.
+
+- **CLI update** (`src/devagent/cli.py`):
+  - Change positional `task` argument to `nargs="?"` (`default=None`) so `devagent` runs interactively without arguments and `devagent "<task>"` runs `<task>` as prompt 1 then continues interactively (`FR-CLI-01`).
+  - Wire `Session` instead of calling `run_loop()` directly once.
 
 **Do NOT build:**
-- Any new tools or backend logic. This task is display and shutdown only.
+- `/model`, `/max-turns`, `/yes`, `/settings`, `/help` (Task 4.6).
+- Two-stage Ctrl+C / double-press idle & active cancellation state machine (Task 4.6).
+- `rich` live status display or removing turn numbers from `DisplayListener` (Task 5).
 
 **Done when:**
 
-1. `pytest` passes. Tests must cover:
-   - Final summary: mock a complete run; the last terminal output contains all five fields: reason, turns, in-tokens, out-tokens, context-pct.
-   - Each shutdown path produces the correct exit code (use subprocess to run devagent and check returncode).
-   - `subagent.started/finished/failed` events produce terminal output.
-   - `loop.interrupted` prints the interrupt message then the final summary.
-   - A Display Listener listener exception does not crash the loop (FR-EVENT-05).
-2. Run `devagent "read requirements.md"` and verify: after exit, the last terminal block shows all five fields of the final summary with real token counts.
-3. Run `devagent "run: sleep 10"`, then press Ctrl+C during the approval prompt. The agent denies the action, prints the interrupt message, prints the final summary, and exits with code 130.
+1. `pytest` passes (no earlier tests broken or weakened). Tests cover at minimum:
+   - `devagent` / `Session` with scripted input lines (`MockProvider`) runs 2+ prompts sharing history (`FR-SESS-01`, `NFR-TEST-04`).
+   - `max_turns` stop with unexecuted `tool_use` blocks appends `"stopped: turn limit reached"` error `ToolResult`s, stays in session, and a second prompt executes cleanly (`FR-LOOP-04`, `FR-SESS-05`).
+   - Context stop (`context_stop_pct`) keeps session open with `/compact` or `/clear` suggestion (`FR-CTX-08`, `FR-SESS-08`).
+   - `/compact` summarizes; `/compact` with too few turns prints one sentence and makes zero API calls (`FR-SESS-04`).
+   - `/clear` empties history and resets `context_pct` to `0.0%` while preserving cumulative `UsageTotals` and `prompts_completed` (`FR-SESS-04`).
+   - `/exit` and Ctrl+D (`EOFError`) exit cleanly with code `0`; 401 exits with code `1` (`FR-SESS-08`, `FR-CLI-06`).
+2. Run `devagent "Read pyproject.toml"` interactively: answers prompt 1, returns to input prompt; ask a follow-up referencing prompt 1, then type `/exit` and confirm exit `0`.
 
-**Hand-off notes for Task 6:**
-- The system is fully functional. Task 6 verifies edge cases and reliability under failure conditions.
+**Hand-off notes for Task 4.6:**
+- `Session` owns the input loop, `clock`, `SessionState`, and `/` command dispatch. Add `/model`, `/max-turns`, `/yes`, `/settings`, `/help`, two-stage Ctrl+C, and the end-of-session quit summary directly inside `Session` (and validators in `config.py`).
 
 ---
 
-## Task 6 â€” Hardening: edge cases, retries, and integration
+## Task 4.6 — In-Session Settings Slash Commands & Two-Stage Ctrl+C
 
-**Outcome:** The agent handles every failure mode in the requirements without crashing: persistent API failures stop it cleanly, context overflow on the first turn stops it cleanly, all tool error cases produce correct results and continue the loop. An end-to-end integration test confirms the whole system works together.
+**Outcome:** Users can inspect and change `--model`, `--max-turns`, and `--yes` from inside a running session (validated like startup config, session-only, effective next prompt). Ctrl+C cancels active prompts/approvals safely while keeping valid history, double Ctrl+C during active cancellation force-exits `130`, and double Ctrl+C within 3 seconds at an idle prompt quits cleanly with exit `0` and a short session summary.
 
-**Depends on:** Tasks 1â€“5
+**Depends on:** Task 4.5
 
-**Covers:** NFR-REL-01..04, NFR-PERF-01, all of Â§5 (edge cases) not already covered in earlier tasks. Architecture Â§5 (concurrency and error handling â€” all rows).
+**Covers:** FR-CLI-03 (Ctrl+C at approval), FR-CLI-04 (in-session equivalents), FR-CLI-06, FR-CFG-04/05 (runtime validation & priority), FR-SESS-02, FR-SESS-03, FR-SESS-06, FR-SESS-07, FR-SESS-09. Architecture §4.5, §4.6, §5 (SIGINT).
 
 **Build:**
 
-- **API retry verification** (in `src/devagent/provider.py` and tests):
-  - Confirm the existing retry logic handles: (a) two 5xx failures followed by success â†’ one successful turn; (b) three consecutive 5xx failures â†’ fatal error raised to the loop; (c) 429 with `Retry-After: 10` â†’ waits at least 10 s before retry (use a mock clock in tests); (d) 401 â†’ no retry, fatal error immediately.
+- **Reusable config validators** (`src/devagent/config.py`):
+  - Expose clean validation helpers (`validate_model`, `validate_max_turns`) used both at startup and by `Session` so invalid slash values name the field and fail without mutating active settings (`FR-CFG-04`).
 
-- **Edge cases from requirements Â§5** â€” implement or confirm coverage for each:
-  - `read_file` on non-existent path â†’ `ToolResult(is_error=True, content="file not found: {path}")`, loop continues.
-  - `write_file` to a path whose parent directories do not exist â†’ auto-create directories, write succeeds.
-  - `run_shell_command` produces stderr but exits with code 0 â†’ both stdout and stderr in result, `is_error=False`.
-  - `run_shell_command` exits with non-zero code â†’ `is_error=False`, exit_code in result, model decides.
-  - `search_files` output exceeds `tool_output_cap_chars` â†’ truncated with suffix.
-  - Model returns unknown tool name â†’ error result `{"error": "unknown tool: <name>"}`, loop continues.
-  - Model returns a response with no content and no tool calls â†’ `loop.finished`, exit 0.
-  - Sub-agent finishes with empty final message â†’ parent receives `{"result": ""}`.
-  - Sub-agent API call fails 3 times â†’ structured failure ToolResult to parent.
-  - `context_pct >= context_stop_pct` before first turn runs (history already too large at startup) â†’ `context.limit_reached`, exit 1, never makes an API call.
-  - Config: TOML parse error â†’ startup error naming file and location. `context_warn_pct >= context_stop_pct` â†’ startup validation error. `ANTHROPIC_API_KEY` set but invalid â†’ first API call returns 401 â†’ agent stops, authentication error message, exit 1 (no retry).
+- **Settings & help slash commands** (`src/devagent/session.py`):
+  - `/help`: list all supported slash commands briefly.
+  - `/model` (print active model) and `/model <name>` (validate non-empty string, update `SessionState.config` via `dataclasses.replace`, effective next prompt).
+  - `/max-turns` (print active `max_turns`) and `/max-turns <n>` (validate positive integer >= 1, update `SessionState.config`, effective next prompt).
+  - `/yes` (show current state, change nothing), `/yes on` (set `skip_approval=True` and print clear warning that interactive approvals are disabled while never-allowed and working-dir rules still apply), `/yes off` (set `skip_approval=False`).
+  - `/settings`: print all effective session settings (excluding `api_key`).
+  - Unknown `/...` commands: print short error hinting `/help`, make zero API calls (`FR-SESS-02`).
 
-- **NFR-PERF-01 check**: measure time from CLI invocation to first API call (using a mock provider). Must be under 3 seconds. Add a test that asserts this (measure with `time.perf_counter`).
+- **Two-stage Ctrl+C & approval interrupt** (`src/devagent/session.py`, `src/devagent/loop.py`, `src/devagent/listeners/display.py`):
+  - **Idle prompt:** 1st Ctrl+C records `idle_ctrl_c_at = clock()` and prints `"Press Ctrl+C again to exit"`. 2nd Ctrl+C within `3.0` s (`clock() - idle_ctrl_c_at <= 3.0`) prints the end-of-session summary and exits `0`. Typing any character/command, starting a prompt, waiting `> 3.0` s, or having cancelled an active prompt resets `idle_ctrl_c_at = None` (`FR-SESS-06`).
+  - **Running prompt:** 1st Ctrl+C sets `AgentState.cancelling = True` and `interrupted = True`, signals `SubAgentRunner.cancel()`, repairs any unexecuted `tool_use` blocks with `"interrupted"` error results, emits `loop.interrupted`, clears `cancelling`, and returns to input prompt (without setting `idle_ctrl_c_at`). 2nd Ctrl+C while `cancelling` is `True` force-exits immediately with code `130` (`FR-SESS-07`).
+  - **Approval prompt:** Ctrl+C inside `approval_prompt` denies the call, triggers prompt cancellation via the active interrupt flag/callback, returns `"interrupted"` error result, and returns to the session prompt (`FR-CLI-03`).
 
-- **Full integration test** (in `tests/test_integration.py`):
-  - Use mock provider scripted to: (1) return a `read_file` call; (2) return a `write_file` call; (3) return no tool calls (done).
-  - Run against a temporary directory.
-  - Confirm: file is written with the expected content; all events appear in the log file; exit code is 0; final summary contains all 5 fields; cumulative token counts are non-zero.
+- **End-of-session quit summary** (`src/devagent/session.py` / `display.py`):
+  - On normal quit (`/exit`, Ctrl+D, idle double Ctrl+C), print one short summary: `prompts_completed`, `session_input_tokens`, `session_output_tokens`, and final `context_pct` (`FR-SESS-09`).
 
-- **Coverage table audit**: verify every requirement ID in the coverage table at the bottom of this file lands in the stated task and is tested.
-
-**Do NOT build:** no new features. If hardening reveals a missing requirement, record it under "Needs decision" in progress.md and stop.
+**Do NOT build:**
+- `rich` live status display, removing turn numbers, or `agent_id` sub-agent lines in `DisplayListener` (Task 5).
 
 **Done when:**
 
-1. `pytest` passes, including the integration test and all retry tests.
-2. Run `devagent "read requirements.md"` from scratch (clean install, real API key). Measure startup time. Confirm it is under 3 seconds to first API call.
-3. Run `devagent --yes "create a file called test_output.txt"`. File is created. No approval prompt shown. Exit 0.
-4. All prior manual checks from Tasks 1â€“5 still pass.
+1. `pytest` passes. Tests cover at minimum:
+   - `/model`, `/max-turns`, `/yes` (`bare`, `on`, `off`), `/settings`, `/help`, and unknown `/foo` command (`FR-SESS-02`, `FR-SESS-03`).
+   - Invalid `/max-turns banana` or `/max-turns 0` prints error and keeps previous value (`FR-CFG-04`).
+   - `/yes on` enables skip-approval from next prompt with warning, while `sudo` and `../` remain blocked (`FR-SESS-03`, `FR-PERM-02`).
+   - Idle double Ctrl+C within `3.0` s exits `0`, after `> 3.0` s resets, and typing/prompt-cancel resets it (tested deterministically with injectable `clock` — `FR-SESS-06`, `NFR-TEST-04`).
+   - Active prompt Ctrl+C cancels mid-batch with `"interrupted"` error `ToolResult`s and valid follow-up prompt (`FR-SESS-05`, `FR-SESS-07`).
+   - Second Ctrl+C while cancellation is in progress exits `130` (`FR-SESS-07`, `FR-CLI-06`).
+   - Ctrl+C at approval prompt denies tool and cancels active prompt (`FR-CLI-03`).
+   - End-of-session summary on `/exit` includes prompts handled, total tokens, and final context % (`FR-SESS-09`).
+2. Run `devagent` manually: test `/settings`, `/yes on` (verify warning), `/max-turns 1`, trigger a turn limit, then `/exit` and verify exit `0` + summary.
+
+**Hand-off notes for Task 5:**
+- Session, slash commands, history repair, and Ctrl+C control paths are complete. Task 5 focuses purely on terminal presentation (`rich` live status, non-TTY fallback, hiding turn numbers, interim text, `agent_id` labels, quiet footer, and NFR-USE-01 / exit-code audit).
+
+---
+
+## Task 5 — Live Status Display (`rich` + Plain Fallback), Interim Text & Shutdown Verification
+
+**Outcome:** Turn numbers never appear in terminal output. Users see a single live status line (`rich` on TTY, plain lines when not a TTY) reflecting current work, one short permanent line per finished action (labeled with `agent_id` for parallel sub-agents), model interim text between tool calls, one-line errors, the final answer, and one quiet footer line. All exit paths (`0`, `1`, `130`) are verified end-to-end.
+
+**Depends on:** Tasks 1–4.6
+
+**Covers:** FR-CLI-02 (complete), FR-CLI-03 (status pause), FR-CLI-06, FR-LOG-05, FR-EVENT-02 (live status, `loop.assistant_text`, `subagent.*`, `session.*` display), NFR-USE-01 (error message quality, all paths), C10. Architecture §2 (Display Listener), §4.5.
+
+**Build:**
+
+- **Packaging update** (`pyproject.toml`):
+  - Add `rich` as a runtime dependency (`C10`).
+
+- **Display Listener rewrite** (`src/devagent/listeners/display.py`):
+  - **No turn numbers:** Do NOT print `── Turn N ──` headers anywhere in terminal output (full turn numbers stay in `devagent.log` only).
+  - **Live one-line status:** Use `rich.live.Live` / `Status` when `sys.stdout.isatty()` is True, falling back automatically to plain lines when not a TTY (`C10`, `FR-CLI-02`). Update status across: `Thinking...`, `Reading <path>...`, `Writing <path>...`, `Listing <path>...`, `Searching <pattern>...`, `Running <cmd>...`, `Running N sub-agents...`, `Compacting history...`.
+  - **Approval pause:** Cleanly stop/pause any active `rich` live status before rendering `approval_prompt` (`[y/N]`) and resume afterward (`FR-CLI-03`).
+  - **Permanent one-line finished actions:** Print one short permanent line per completed tool, context compaction, or sub-agent event; prefix parallel sub-agent started/finished/failed lines with `[<agent_id>]` (`FR-CLI-02`).
+  - **Interim text & final answer:** Print `loop.assistant_text` cleanly between tool calls; print `loop.finished` final answer followed by one quiet footer line showing `context_pct` and cumulative session input/output tokens (`FR-CLI-02`, `FR-LOG-05`).
+  - **One-line errors & `print_fatal`:** Render tool errors, denied actions, and fatal errors concisely with cause + consequence (`NFR-USE-01`).
+
+- **Error message quality pass & exit code verification:**
+  - Audit every user-visible error message (Config Loader, Provider, Session slash errors, Display Listener) against `NFR-USE-01` (cause, next action, resource/setting name).
+  - Confirm exit codes `0` (`/exit`, Ctrl+D, idle double Ctrl+C), `1` (startup/config error, 401), and `130` (double Ctrl+C during active cancellation).
+
+**Do NOT build:**
+- New tools, new slash commands, or session-persistence features.
+
+**Done when:**
+
+1. `pytest` passes. Tests cover:
+   - No turn-number headers appear in captured terminal output during a multi-turn prompt (`FR-CLI-02`).
+   - Non-TTY fallback produces clean plain-line output without raw ANSI control garbage (`C10`).
+   - Live status transitions (`Thinking...`, tool actions, `Running N sub-agents...`, `Compacting history...`) and approval pause work cleanly (`FR-CLI-02`, `FR-CLI-03`).
+   - `loop.assistant_text` renders interim text before final answer, and quiet footer renders context % + cumulative session tokens (`FR-CLI-02`, `FR-LOG-05`).
+   - Parallel `subagent.*` lines include `agent_id` (`FR-CLI-02`).
+   - Exit codes `0`, `1`, and `130` verified in subprocess/session tests (`FR-CLI-06`).
+   - A Display Listener exception does not crash the loop (`FR-EVENT-05`).
+2. Run `devagent "Use sub-agents to read requirements.md and architecture.md in parallel"` with a real API key: verify live status, `agent_id`-labeled permanent lines, zero turn numbers, final answer + quiet footer, and clean `/exit` summary (`0`).
+
+**Hand-off notes for Task 6:**
+- All interactive session features and `rich`/fallback displays are complete. Task 6 hardens retries, startup latency, and full end-to-end interactive integration.
+
+---
+
+## Task 6 — Hardening: edge cases, retries, and end-to-end interactive integration
+
+**Outcome:** The agent handles every failure mode in the requirements cleanly: transient API retries work, 401 exits `1`, 400 fails fast, tool/sub-agent errors stay isolated, multi-prompt sessions recover cleanly from turn limits, context limits, and Ctrl+C interrupts, and end-to-end integration tests pass offline.
+
+**Depends on:** Tasks 1–5
+
+**Covers:** NFR-REL-01..04, NFR-PERF-01, all of §5 (edge cases) not already covered in earlier tasks. Architecture §5 (concurrency and error handling — all rows).
+
+**Build:**
+
+- **API retry verification** (`src/devagent/provider.py` and tests):
+  - Confirm retry logic handles: (a) two 5xx failures followed by success; (b) three consecutive 5xx failures → fatal error; (c) 429 with `Retry-After: 10` → waits >= 10 s (mock clock); (d) 401 → no retry, fatal error immediately (`exit 1`); (e) 400 → no retry, fatal error (`"prompt too long"` triggers `context.limit_reached` staying in session).
+
+- **Edge cases from requirements §5** — implement or confirm coverage for each (`§5.1`–`§5.6`), including:
+  - `/compact` when too few turns returns plain message without API calls; `/clear` resets `context_pct` to `0.0%` keeping session totals; `max_turns` and Ctrl+C repair unexecuted `tool_use` blocks so follow-up prompts succeed; unknown tool, tool exceptions, empty sub-agent answer, 3x sub-agent API failure.
+
+- **NFR-PERF-01 check:** measure startup latency to ready prompt / first mock API call (`< 3.0` s via `time.perf_counter`).
+
+- **Full interactive integration test** (`tests/test_integration.py`):
+  - Drive `Session` offline via scripted input lines + `MockProvider` (no real TTY): prompt 1 reads & writes a file (with approval), `/yes on` enables skip-approval, prompt 2 hits `max_turns` on a tool call and recovers cleanly on prompt 3, `/context` & `/exit` produce non-zero cumulative totals, valid JSON log lines (`devagent.log`), and exit code `0`.
+
+- **Coverage table audit:** verify every requirement ID in the Coverage Table below is implemented and tested.
+
+**Do NOT build:** no new features. If hardening reveals a missing requirement, record it under "Needs decision" in `progress.md` and stop.
+
+**Done when:**
+
+1. `pytest` passes, including `tests/test_integration.py` and all retry/edge-case tests.
+2. Clean real run `devagent "read requirements.md"` starts under 3 seconds, shows clean status + quiet footer with no turn numbers, supports a follow-up `/context` and `/exit`, and exits `0`.
+3. All checks from Tasks 1–5 remain green.
 
 ---
 
 ## Coverage Table
 
-Every requirement group and ID range maps to exactly one task where it is first fully implemented and tested. Tasks that add display for a requirement are listed separately.
+Every requirement group and ID range maps to the task where it is implemented and verified.
 
-| Requirement | First implemented in | Display/verification added in |
-|-------------|---------------------|-------------------------------|
-| FR-CFG-01..06 | Task 1 | â€” |
-| FR-LOOP-01..08 | Task 1 | Task 5 (shutdown display) |
-| FR-LOOP-09 (SIGINT basic) | Task 1 | Task 5 (display + exit 130) |
-| FR-LOOP-09 (sub-agent cancel) | Task 4 | Task 5 |
-| FR-TOOL-01 (registry shape) | Task 1 | â€” |
-| FR-TOOL-02 (read_file) | Task 1 | â€” |
-| FR-TOOL-03..09 | Task 2 | â€” |
-| FR-TOOL-10 (create_sub_agent) | Task 4 | Task 5 |
-| FR-EVENT-01, FR-EVENT-05 | Task 1 | â€” |
-| FR-EVENT-02 (most events) | Task 1 | â€” |
-| FR-EVENT-02 (context.* events) | Task 3 | Task 3 |
-| FR-EVENT-02 (subagent.* events) | Task 4 | Task 5 |
-| FR-EVENT-02 (session tokens in loop.api_response) | Task 3 | Task 3 |
-| FR-EVENT-03..04 (approval gate) | Task 2 | â€” |
-| FR-PERM-01..05 | Task 2 | â€” |
-| FR-CTX-01..08 | Task 3 | Task 3 |
-| FR-SUB-01..09 | Task 4 | Task 5 |
-| FR-CLI-01, FR-CLI-04, FR-CLI-06 | Task 1 | Task 5 (all codes verified) |
-| FR-CLI-02 (minimal display) | Task 1 | â€” |
-| FR-CLI-02 (context + token display) | Task 3 | Task 3 |
-| FR-CLI-02 (subagent display) | Task 4 | Task 5 |
-| FR-CLI-03 (approval prompt) | Task 2 | â€” |
-| FR-CLI-05 (final summary) | Task 5 | Task 5 |
-| FR-LOG-01..04 | Task 1 | â€” |
-| FR-LOG-05 | Task 3 | Task 3 |
-| NFR-REL-01 (loop exception handling) | Task 1 | Task 6 (verify) |
-| NFR-REL-02..04 (retries/backoff) | Task 1 | Task 6 (verify edge cases) |
-| NFR-SAFE-01 (path boundary) | Task 1 (stub), Task 2 (full) | â€” |
-| NFR-SAFE-02 (API key isolation) | Task 1 | â€” |
-| NFR-SAFE-03 (never-allowed patterns) | Task 2 | â€” |
-| NFR-PERF-01 (startup < 3 s) | Task 1 | Task 6 (measured) |
-| NFR-PERF-02 (dispatch < 50 ms) | Task 1 | â€” |
-| NFR-USE-01 (error message quality) | Task 1 (partial) | Task 5 (full review) |
-| NFR-USE-02 (write_file preview) | Task 2 | â€” |
-| NFR-MAINT-01 (one registry entry per tool) | Task 1 | â€” |
-| NFR-MAINT-02 (provider interface) | Task 1 | â€” |
-| NFR-TEST-01 (mock provider) | Task 1 | â€” |
-| NFR-TEST-02 (tools in isolation) | Task 2 | â€” |
-| NFR-TEST-03 (mock approval callable) | Task 2 | â€” |
-
+| Requirement | First implemented in | Display / verification added in |
+|---|---|---|
+| FR-CFG-01..06 | Task 1 (startup), Task 4.6 (in-session overrides) | Task 5 (error audit), Task 6 |
+| FR-LOOP-01..04 (single-run → per-prompt + repair) | Task 1, Task 4.5 (per-prompt & repair) | Task 5 (no turn nums), Task 6 |
+| FR-LOOP-05..07 | Task 1 | Task 6 |
+| FR-LOOP-08 (`loop.assistant_text`) | Task 1, Task 4.5 | Task 5 |
+| FR-LOOP-09 (*Superseded by FR-SESS-05..07*) | Task 1 (history), Task 4 (subagent cancel), Task 4.5/4.6 (session) | Task 5 |
+| FR-TOOL-01..02 | Task 1 | — |
+| FR-TOOL-03..09 | Task 2 | — |
+| FR-TOOL-10 (`create_sub_agent`) | Task 4 | Task 5 |
+| FR-EVENT-01, FR-EVENT-05 | Task 1, Task 4 (`RLock`) | Task 6 |
+| FR-EVENT-02 (core events) | Task 1 | — |
+| FR-EVENT-02 (`context.*`, `pct_before`/`pct_after`, `loop.api_response` tokens) | Task 3 | Task 3, Task 5 (quiet footer) |
+| FR-EVENT-02 (`subagent.*` + `agent_id`) | Task 4 | Task 5 |
+| FR-EVENT-02 (`loop.assistant_text`, `session.*`) | Task 4.5 | Task 5 |
+| FR-EVENT-03..04 (approval gate) | Task 2 | Task 5 (pause live status) |
+| FR-PERM-01..05 | Task 2 | Task 4.6 (`/yes` warning) |
+| FR-CTX-01..07 | Task 3 | Task 3, Task 5 |
+| FR-CTX-08 (stay in session + `/compact`/`/clear` hint) | Task 3 (initial), Task 4.5 (stay open) | Task 5, Task 6 |
+| FR-SUB-01..09 | Task 4 | Task 5 (`agent_id` display) |
+| FR-CLI-01 (`devagent` / `devagent "<task>"`) | Task 1 (initial), Task 4.5 | Task 6 |
+| FR-CLI-02 (live status, no turn nums, footer) | Task 1 (minimal), Task 3 (tokens) | Task 5 (full `rich` + fallback) |
+| FR-CLI-03 (approval prompt + Ctrl+C) | Task 2 | Task 4.6 (Ctrl+C), Task 5 (pause) |
+| FR-CLI-04 (startup flags + slash equivs) | Task 1 | Task 4.6 |
+| FR-CLI-05 (*Superseded by FR-CLI-02 & FR-SESS-09*) | Task 1 (initial) | Task 4.6, Task 5 |
+| FR-CLI-06 (exit codes `0`, `1`, `130`) | Task 1 (initial), Task 4.5/4.6 | Task 5 (verified) |
+| FR-SESS-01, FR-SESS-04, FR-SESS-05, FR-SESS-08 | Task 4.5 | Task 5, Task 6 |
+| FR-SESS-02, FR-SESS-03, FR-SESS-06, FR-SESS-07, FR-SESS-09 | Task 4.6 | Task 5, Task 6 |
+| FR-LOG-01..04 | Task 1 | Task 6 |
+| FR-LOG-05 (quiet footer & session summary) | Task 3 (initial) | Task 5 |
+| NFR-REL-01..04 | Task 1, Task 3 (fail-fast 400) | Task 6 |
+| NFR-SAFE-01..03 | Task 1, Task 2 | Task 4.6 (`/yes on` check) |
+| NFR-PERF-01, NFR-PERF-02 | Task 1 | Task 6 |
+| NFR-USE-01, NFR-USE-02 | Task 1, Task 2 | Task 5 (full audit) |
+| NFR-MAINT-01, NFR-MAINT-02 | Task 1 | — |
+| NFR-TEST-01..03 | Task 1, Task 2 | — |
+| NFR-TEST-04 (injectable session input + clock) | Task 4.5, Task 4.6 | Task 6 |
+| C10 (`rich` with plain-line fallback) | Task 5 | Task 5 |

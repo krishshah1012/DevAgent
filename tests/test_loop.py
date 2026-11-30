@@ -54,7 +54,7 @@ def _tool_resp(name: str, tool_id: str = "tid1", inp: dict | None = None) -> Mod
 
 
 def _empty_resp() -> ModelResponse:
-    """Model returns a response with no content and no tool calls (§5.1 edge case)."""
+    """Model returns a response with no content and no tool calls (section 5.1 edge case)."""
     return ModelResponse(content_blocks=[], input_tokens=5, output_tokens=0)
 
 
@@ -123,7 +123,7 @@ class TestLoopNormalExit:
         assert "loop.finished" in events
 
     def test_empty_response_exits_zero(self, tmp_path):
-        """Model returns empty content → treated as finished (§5.1 edge case)."""
+        """Model returns empty content → treated as finished (section 5.1 edge case)."""
         config, emitter, registry, checker, ctx = _make_wiring(tmp_path)
         events = []
         emitter.on("loop.finished", lambda e: events.append(e.name))

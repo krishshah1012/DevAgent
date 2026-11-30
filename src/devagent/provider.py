@@ -2,7 +2,7 @@
 
 Isolates all Anthropic SDK details so the loop never imports `anthropic`
 directly (NFR-MAINT-02).  Retry logic lives here, not in the loop
-(architecture §8 decisions).
+(architecture section 8 decisions).
 
 Both providers implement the same interface:
     complete(messages, tool_schemas, system_prompt) → ModelResponse
@@ -144,7 +144,7 @@ class AnthropicProvider:
                 ) from exc
 
             except anthropic.BadRequestError as exc:
-                # 400 — client request error; never retry (architecture §5)
+                # 400 — client request error; never retry (architecture section 5)
                 msg_lower = str(exc).lower()
                 if "prompt is too long" in msg_lower or "prompt too long" in msg_lower:
                     raise PromptTooLongError(

@@ -20,6 +20,7 @@
    - 3.7 [CLI and Interaction](#37-cli-and-interaction-fr-cli)
    - 3.8 [Configuration](#38-configuration-fr-cfg)
    - 3.9 [Logging and Observability](#39-logging-and-observability-fr-log)
+   - 3.10 [Interactive Session and Slash Commands](#310-interactive-session-and-slash-commands-fr-sess)
 4. [Non-Functional Requirements](#4-non-functional-requirements)
    - 4.1 [Reliability](#41-reliability-nfr-rel)
    - 4.2 [Safety](#42-safety-nfr-safe)
@@ -38,11 +39,14 @@
 
 ### 1.1 Purpose
 
-DevAgent is a terminal-based coding agent. The user provides a natural-language task description; the agent autonomously reads files, edits code, and runs shell commands until the task is complete, then exits. It is designed to be minimal, buildable from scratch, and safe to run in a local development environment.
+DevAgent is a terminal-based coding agent. Running `devagent` opens an interactive session (or runs an initial task first when given on the command line) where the user can send multiple prompts in sequence. For each prompt, the agent autonomously reads files, edits code, and runs shell commands until that prompt completes, while keeping conversation history and context across prompts until the user exits. It is designed to be minimal, buildable from scratch, and safe to run in a local development environment.
 
 ### 1.2 In Scope
 
-- An agent loop that sends a full message history to a configured LLM and executes tool calls returned by the model
+- An interactive terminal session sharing history, context tracking, and token totals across prompts
+- An agent loop that sends the session message history to a configured LLM and executes tool calls returned by the model
+- In-session slash commands for session control, context management, and runtime setting overrides
+- A live single-line terminal status display (`rich` on TTY with plain-line fallback) plus permanent one-line action summaries
 - A fixed set of filesystem and shell tools
 - An event-emitter system that decouples the loop from display, logging, and user approval
 - A sub-agent mechanism for parallel, read-only research work
@@ -53,7 +57,7 @@ DevAgent is a terminal-based coding agent. The user provides a natural-language 
 
 ### 1.3 What This System Is Not
 
-DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does not maintain state between separate invocations (no save/resume). It does not provide a web interface, streaming UI, or remote execution. It does not browse the internet or call external APIs other than the configured LLM provider.
+DevAgent is not a GUI or IDE plugin. It has no separate non-interactive one-shot mode, does not use the Anthropic API's extended-thinking feature, and does not maintain state between separate process invocations (no save/resume). It does not provide a web interface, streaming token UI, or remote execution, and does not browse the internet or call external APIs other than the configured LLM provider.
 
 ---
 
@@ -61,9 +65,12 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 
 | Term | Definition |
 |------|------------|
-| **Agent loop** | The main control loop that sends the message history to the model, executes tool calls, and repeats until the model stops calling tools or the turn limit is reached. |
-| **Turn** | One cycle of: send history to model → receive response → execute any tool calls → append results to history. |
-| **History** | The ordered list of messages (user, assistant, tool result) that is sent in full to the model on every API call. |
+| **Session** | A running `devagent` process that keeps shared message history, `ContextManager`, cumulative token totals, prompt counter, and active configuration across multiple user prompts until exit. |
+| **Prompt** | One user task submission inside a session, running up to `max_turns` model calls with its own reset turn counter and interrupt flag. |
+| **Slash command** | An input line starting with `/` typed at the session prompt, handled locally without calling the model. |
+| **Agent loop** | The per-prompt control loop that sends the session's message history to the model, executes tool calls, and repeats until the model stops calling tools, `max_turns` is reached, context is full, or the prompt is interrupted. |
+| **Turn** | One cycle inside a prompt of: send history to model → receive response → execute any tool calls → append results to history. |
+| **History** | The ordered list of messages (user, assistant, tool result) owned by the session and sent in full to the model on every API call (until compacted or cleared). |
 | **Tool** | A named function the model can invoke by returning a structured tool-use block in its response. |
 | **Event** | A named notification the agent loop emits to announce something that is about to happen or has happened. |
 | **Listener** | A function registered to handle one or more event types. Listeners run outside the loop. |
@@ -75,9 +82,9 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 | **Summarization call** | A one-off, out-of-loop API call to the same model that compresses the older portion of history into a single summary message. |
 | **Working directory** | The directory the agent was started in. This is the root of the allowed filesystem boundary. |
 | **Skip-approval mode** | A mode in which all actions in the requires-approval category are auto-approved without user prompting. Never-allowed rules still apply. |
-| **Turn limit** | The configured maximum number of turns the agent loop will run before stopping. |
+| **Turn limit** | The configured maximum number of model calls (`max_turns`) allowed within a single prompt before stopping that prompt and returning to input. |
 | **Never-allowed action** | An action that is blocked unconditionally, regardless of configuration or skip-approval mode. |
-| **Cumulative token totals** | The running sum of all input tokens and all output tokens across every API call in the current session, including calls made by sub-agents. |
+| **Cumulative token totals** | The running sum of all input tokens and all output tokens across every API call in the current session, including calls made by sub-agents (preserved across `/clear`). |
 
 ---
 
@@ -85,17 +92,17 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 
 ### 3.1 Agent Loop (FR-LOOP)
 
-**FR-LOOP-01** The agent loop MUST accept a task description string as its input and begin executing immediately without further user prompting.  
-*Acceptance:* Given a task string, the loop emits a `loop.started` event and makes its first API call within 3 seconds of process start (excluding network latency).
+**FR-LOOP-01** The agent loop MUST accept a prompt string and shared session history/context, append the prompt as a user message, and begin executing immediately without further user prompting.  
+*Acceptance:* Given a prompt string, the loop emits `loop.started`, resets per-prompt turn count and interrupt flag, and makes its first API call within 3 seconds of start (excluding network latency).
 
-**FR-LOOP-02** The agent loop MUST maintain a message history that is sent in full to the model on every turn.  
-*Acceptance:* Inspecting the API request on turn N shows all messages from turns 1 through N–1, plus the current assistant and tool messages, in order.
+**FR-LOOP-02** The agent loop MUST maintain the session's shared message history and send it in full to the model on every turn across prompts until compacted or cleared.  
+*Acceptance:* Inspecting the API request on turn 1 of a second prompt shows the history from the first prompt followed by the new prompt's user message, in order.
 
-**FR-LOOP-03** The agent loop MUST stop and exit when the model returns a response that contains no tool calls.  
-*Acceptance:* Given a model response with no tool-use blocks, the loop emits `loop.finished` and the process exits with code 0.
+**FR-LOOP-03** The agent loop MUST stop the current prompt and return control to the session input prompt when the model returns a response that contains no tool calls.  
+*Acceptance:* Given a model response with no tool-use blocks, the loop emits `loop.finished` and returns cleanly to the session without exiting the process.
 
-**FR-LOOP-04** The agent loop MUST stop and exit when the number of completed turns reaches the configured `max_turns`.  
-*Acceptance:* When turns completed equals `max_turns`, the loop emits `loop.turn_limit_reached` and exits with code 0.
+**FR-LOOP-04** The agent loop MUST stop the current prompt when the number of model calls completed in that prompt reaches the configured `max_turns` (`turn >= max_turns`). If that turn returned tool requests, the loop MUST NOT execute those tools and MUST append synthetic error `tool_result` entries (`"stopped: turn limit reached"`) for every unexecuted `tool_use` block so history remains valid for the next prompt.  
+*Acceptance:* When a prompt reaches `max_turns` on a response containing tool requests, those tools do not execute, `loop.turn_limit_reached` is emitted, the user sees one plain sentence explaining work stopped at the turn limit, the session stays open, and a subsequent user prompt is accepted cleanly without orphaned `tool_use` errors.
 
 **FR-LOOP-05** When a tool call fails (the tool function raises an error or returns an error value), the agent loop MUST add the error as a tool result to the history and continue the loop. The loop MUST NOT crash or exit on a tool failure.  
 *Acceptance:* Given a mock tool that always raises an exception, the loop continues to the next turn and the exception text appears as the tool result in the history.
@@ -106,11 +113,10 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 **FR-LOOP-07** The agent loop MUST NOT perform any terminal output, file I/O for display purposes, or user prompting directly. All such behavior MUST occur exclusively in registered listeners.  
 *Acceptance:* A code audit of the agent loop finds no calls to print, log, or input functions; all external effects are routed through event emission.
 
-**FR-LOOP-08** The agent loop MUST emit events at the following points, at minimum: before each API call, after each API call, before each tool is executed, after each tool completes or errors, when the loop finishes normally, when the turn limit is reached, when a context threshold is crossed, when summarization begins, when summarization completes, and when the loop is interrupted.  
-*Acceptance:* A test listener registered for all event types receives every expected event during a full end-to-end run.
+**FR-LOOP-08** The agent loop MUST emit events at the following points, at minimum: before each API call, after each API call (including any model interim text alongside tool calls), before each tool is executed, after each tool completes or errors, when the prompt finishes normally, when the turn limit is reached, when a context threshold is crossed, when summarization begins, when summarization completes, and when the prompt is interrupted.  
+*Acceptance:* A test listener registered for all event types receives every expected event during a prompt run.
 
-**FR-LOOP-09** The agent loop MUST handle a Ctrl+C (SIGINT) signal by: waiting for the currently-executing tool to finish, then stopping the loop, emitting `loop.interrupted`, and exiting with code 130. The loop MUST NOT be killed mid-tool.  
-*Acceptance:* Sending SIGINT while a tool is running results in the tool completing, the interrupt event being emitted, and the process exiting with code 130.
+**FR-LOOP-09** *Superseded by `FR-SESS-05`, `FR-SESS-06`, and `FR-SESS-07`.* Single Ctrl+C no longer exits the process with code 130; it cancels the current prompt (including running sub-agents), repairs unexecuted tool requests in history, and returns to the session input prompt (exit 130 applies only on a second Ctrl+C while cancellation is still in progress).
 
 ---
 
@@ -143,7 +149,7 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 **FR-TOOL-09** Any tool that accepts a file or directory path MUST resolve the path to its absolute real path before use and MUST reject any path that resolves outside the working directory. The rejection MUST return an error result without emitting an approval event.  
 *Acceptance:* `read_file("../../etc/passwd")` returns a boundary-violation error. No approval prompt is shown. No file is read.
 
-**FR-TOOL-10** `create_sub_agent` MUST accept a task description string, start a sub-agent instance, and return the sub-agent's final answer as a string when the sub-agent completes. This tool is detailed further in §3.4.  
+**FR-TOOL-10** `create_sub_agent` MUST accept a task description string, start a sub-agent instance, and return the sub-agent's final answer as a string when the sub-agent completes. This tool is detailed further in section 3.4.  
 *Acceptance:* Given a task string, the tool blocks until the sub-agent finishes and returns its final message as the tool result.
 
 ---
@@ -161,6 +167,7 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 | `loop.turn_started` | turn number (int) |
 | `loop.api_request` | message count (int), estimated token count (int) |
 | `loop.api_response` | input_tokens (int), output_tokens (int), context_pct (float), session_input_tokens (int), session_output_tokens (int) |
+| `loop.assistant_text` | text (str) — model text emitted alongside tool calls between final answers |
 | `tool.approval_requested` | tool name (str), arguments (dict) |
 | `tool.approved` | tool name (str), arguments (dict) |
 | `tool.denied` | tool name (str), arguments (dict), reason (str) |
@@ -174,9 +181,11 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 | `loop.turn_limit_reached` | turn count (int) |
 | `loop.interrupted` | turn count (int) |
 | `loop.finished` | turn count (int), final_message (str) |
-| `subagent.started` | task description (str) |
-| `subagent.finished` | task description (str), result (str) |
-| `subagent.failed` | task description (str), error (str) |
+| `subagent.started` | agent_id (str), task description (str) |
+| `subagent.finished` | agent_id (str), task description (str), result (str) |
+| `subagent.failed` | agent_id (str), task description (str), error (str) |
+| `session.started` | initial_task (str \| null) |
+| `session.finished` | prompts_completed (int), session_input_tokens (int), session_output_tokens (int), context_pct (float) |
 
 *Acceptance:* A test listener registered for each event type receives a call with the documented fields during a complete run.
 
@@ -245,8 +254,8 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 **FR-CTX-07** After a successful summarization, the agent MUST replace the older portion of the history with a single summary message and retain the most recent `summarization_keep_turns` turns (default: 4) unchanged, where one turn is defined as one model response together with all tool calls and tool results belonging to that response. The cut MUST NOT occur between a tool-use block and its corresponding tool result; both always stay on the same side of the cut. After summarization, the history SHOULD fit below `context_warn_pct`; if it does not, the loop proceeds without re-summarizing as long as `context_pct` is below `context_stop_pct` (and emits a visible warning event).  
 *Acceptance:* (a) After summarization, the history contains one summary message followed by exactly `summarization_keep_turns` complete turns. (b) No tool-use block appears in the retained turns without its matching tool result, and no tool result appears without its matching tool-use block. (c) The loop proceeds to the next turn, and `context_pct` is below `context_stop_pct`.
 
-**FR-CTX-08** If context_pct reaches or exceeds `context_stop_pct` (default: 95%) even after a summarization attempt, the agent MUST stop the loop cleanly, emit `context.limit_reached`, and exit with code 1. The agent MUST NOT crash.  
-*Acceptance:* Forcing context above 95% after summarization results in `context.limit_reached` being emitted and the process exiting with code 1 and a legible message.
+**FR-CTX-08** If `context_pct` reaches or exceeds `context_stop_pct` (default: 95%) even after a summarization attempt (or on a `"prompt too long"` HTTP 400 response), the agent MUST emit `context.limit_reached`, stop the current prompt cleanly with a plain message suggesting `/compact` or `/clear`, keep history intact (with valid `tool_result`s if any), and keep the session open.  
+*Acceptance:* Forcing context at or above 95% stops only the active prompt, displays a plain suggestion to use `/compact` or `/clear`, keeps the session ready for the next input, and does not exit the process.
 
 ---
 
@@ -275,32 +284,35 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 
 ### 3.7 CLI and Interaction (FR-CLI)
 
-**FR-CLI-01** The agent MUST be invocable from the command line as `devagent "<task>"`, where `<task>` is a natural-language task description string.  
-*Acceptance:* Running `devagent "list all Python files"` starts the agent loop with that task as the first user message.
+**FR-CLI-01** The agent MUST be invocable from the command line either with no task argument (`devagent`) to start an interactive session directly at an input prompt, or with an initial task (`devagent "<task>"`) to run `<task>` as the first prompt and then remain in the interactive session. There is no separate non-interactive mode.  
+*Acceptance:* Running `devagent` opens the session input prompt without making an API call; running `devagent "list all Python files"` runs that task as prompt 1 and then returns to the session input prompt.
 
-**FR-CLI-02** The terminal display listener MUST render the following information on each turn: turn number, the model's latest text response (if any), the name of the tool being called (if any), the approval prompt (if applicable), a summary of the tool result, the current context percentage, and the cumulative input and output token totals.  
-*Acceptance:* A human watching a live run can read all listed fields for every turn without parsing raw JSON.
+**FR-CLI-02** The terminal display listener MUST NOT show turn numbers to the user and MUST render:
+- A live single-line status indicator showing the current activity (`Thinking...`, reading a file, writing a file, listing a directory, searching files, running a command, `Running N sub-agents...`, or compacting history), using `rich` when stdout is a TTY and falling back to plain lines otherwise.
+- One short permanent line for each completed action; parallel sub-agent lines MUST be labeled with their `agent_id`.
+- Any short interim text emitted by the model between tool calls.
+- Errors as one line each, and approval prompts cleanly with the live status paused while waiting for input.
+- The final answer, followed by one quiet footer line displaying the current context percentage and cumulative session input/output tokens.  
+*Acceptance:* Observing live output during a multi-tool prompt shows zero turn-number headers, updates live status for each phase, pauses status for approval, prints one-line finished actions (labeled with `agent_id` for sub-agents), prints interim text, prints the final answer, and ends with one footer line containing context % and session tokens.
 
-**FR-CLI-03** The approval prompt MUST display the tool name and its full arguments, and MUST wait for the user to type `y` (approve) or `n` (deny) before the tool executes. For `write_file`, the prompt MUST also display the first 20 lines of the new file content.  
-*Acceptance:* Given a `write_file` call, the prompt shows the target path, the first 20 lines of content, and a `[y/N]` confirmation. The tool does not execute until input is received.
+**FR-CLI-03** The approval prompt MUST pause any active live status display, show the tool name and its full arguments (plus the first 20 lines of new file content for `write_file`), and wait for `y` (approve) or `n` (deny). Pressing Ctrl+C at the approval prompt MUST both deny the tool call and cancel the active prompt.  
+*Acceptance:* Triggering `write_file` pauses the live status, shows path, lines 1–20, and `[y/N]`; sending Ctrl+C denies the write without touching disk, records an interrupted tool result, and returns to the session input prompt.
 
-**FR-CLI-04** The agent MUST accept the following CLI flags:
-- `--model <name>` — override the configured model for this run
-- `--max-turns <n>` — override the configured turn limit for this run
-- `--yes` — activate skip-approval mode for this run
+**FR-CLI-04** The agent MUST accept the following CLI flags at startup to set initial session values:
+- `--model <name>` — override the configured model for this session
+- `--max-turns <n>` — override the per-prompt turn limit for this session
+- `--yes` — activate skip-approval mode for this session
 - `--config <path>` — use the config file at the given path instead of the default locations
+Every flag except `--config` has an in-session slash-command equivalent (`FR-SESS-03`).  
+*Acceptance:* Each flag overrides its corresponding config-file or default value for the session unless subsequently changed by an in-session slash command.
 
-*Acceptance:* Each flag overrides its corresponding config-file or default value only for the duration of that run.
-
-**FR-CLI-05** When the agent exits for any reason, it MUST print a final summary containing: the reason for stopping (task complete / turn limit / context limit / interrupted / error), total turns completed, total cumulative input tokens, total cumulative output tokens, and the final context percentage.  
-*Acceptance:* The last block of terminal output after any exit includes all five labeled fields.
+**FR-CLI-05** *Superseded by `FR-CLI-02` (quiet per-prompt footer) and `FR-SESS-09` (end-of-session summary).* Per-run turn counts and per-invocation exit summaries were replaced by a minimal footer per prompt and a 3-field session summary (`prompts`, total tokens, final `context_pct`) on quit.
 
 **FR-CLI-06** The agent MUST exit with the following codes:
-- `0` — task complete or turn limit reached
-- `1` — context limit reached or unrecoverable error
-- `130` — interrupted by Ctrl+C
-
-*Acceptance:* A shell script checking `$?` after each scenario receives the documented code.
+- `0` — normal session quit (`/exit`, Ctrl+D at empty prompt, or two Ctrl+C presses within 3 s at idle prompt)
+- `1` — startup/config validation error or unrecoverable error such as HTTP 401 invalid API key
+- `130` — second Ctrl+C force-quit while cancellation of a running prompt is still in progress  
+*Acceptance:* Checking `$?` after normal quit yields `0`, after startup error or 401 yields `1`, and after a double Ctrl+C during active cancellation yields `130`.
 
 ---
 
@@ -337,8 +349,8 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 **FR-CFG-04** An invalid config value (wrong type, out-of-range number) MUST produce a clear startup error that names the invalid field and its location in the config file. The agent MUST NOT start with invalid configuration.  
 *Acceptance:* Setting `max_turns: "banana"` produces a startup error naming `max_turns`. Setting `context_warn_pct: 97` with `context_stop_pct: 95` (warn ≥ stop) produces a startup validation error.
 
-**FR-CFG-05** Configuration priority MUST be: CLI flag > config file > built-in default.  
-*Acceptance:* Given `max_turns: 30` in the config and `--max-turns 10` on the CLI, the agent stops at 10 turns.
+**FR-CFG-05** Configuration priority MUST be: in-session slash override (session lifetime, effective from next prompt) > CLI flag > config file > built-in default. In-session overrides MUST pass the same validation rules as startup configuration (`FR-CFG-04`) and MUST NOT modify any file on disk.  
+*Acceptance:* Setting `max_turns: 30` in config, `--max-turns 10` on CLI, and `/max-turns 5` in-session causes prompt 1 to use `10` (until changed) and the next prompt to use `5`, while `/max-turns 0` prints a validation error and leaves `max_turns` unchanged.
 
 **FR-CFG-06** `context_window` and `max_output_tokens_reserved` are plain numeric configuration values with built-in defaults. The agent does NOT maintain an internal model-name-to-context-size table. When the user switches to a model with a different context window or output limit, they MUST update these values in the config file. The agent starts successfully with any model name, provided all other settings are valid.  
 *Acceptance:* Running with no `context_window` or `max_output_tokens_reserved` in the config uses the defaults (200,000 and 8,192 respectively). The agent does not reject an unrecognized model name on its own.
@@ -359,8 +371,47 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 **FR-LOG-04** The logger MUST be an observer-only listener. Log failures (disk full, permission denied) MUST be caught, printed as a warning to stderr, and MUST NOT crash the agent loop.  
 *Acceptance:* Running the agent with a read-only log path results in a one-time warning on stderr and the agent continuing normally.
 
-**FR-LOG-05** The terminal display MUST show cumulative input tokens and cumulative output tokens after each turn, labeled clearly and separately from each other and from the context percentage.  
-*Acceptance:* The terminal output after each turn contains labeled fields such as `Context: 42.3% | Session: 15,230 in / 2,105 out tokens` (or equivalent unambiguous format).
+**FR-LOG-05** The terminal display MUST show context percentage and cumulative session input and output tokens in a quiet footer line after each prompt's final answer and in the end-of-session quit summary, labeled clearly and separately. Per-turn token details and turn numbers belong in `devagent.log` only (`FR-LOG-02`).  
+*Acceptance:* After a prompt completes, the quiet terminal footer shows context %, cumulative input tokens, and cumulative output tokens without turn numbers, while `devagent.log` records `turn` and per-call token payloads.
+
+---
+
+### 3.10 Interactive Session and Slash Commands (FR-SESS)
+
+**FR-SESS-01** The session MUST own shared message history, `ContextManager` (including `UsageTotals`), prompt counter, and active session configuration across all prompts in the process. Before each prompt starts, per-prompt state (turn counter and prompt interrupt flag) MUST reset to zero/false. Nothing is persisted to disk across invocations.  
+*Acceptance:* Running two prompts in one session causes prompt 2 to see prompt 1's history and accumulate into the same `UsageTotals`, while prompt 2 starts at turn 1 and gets a fresh `max_turns` budget.
+
+**FR-SESS-02** Input lines beginning with `/` MUST be handled locally as slash commands without calling the LLM or incrementing the prompt counter. Supported commands are `/help`, `/model`, `/max-turns`, `/yes`, `/settings`, `/context`, `/compact`, `/clear`, and `/exit`. Any unknown `/` command MUST display a short one-line error mentioning `/help`.  
+*Acceptance:* Entering `/unknown` prints an error pointing to `/help` and makes zero API calls; entering `/help` lists all supported slash commands.
+
+**FR-SESS-03** In-session setting commands MUST manage session-scoped overrides effective from the next prompt:
+- `/model` displays the active model; `/model <name>` updates the active model for the session (non-empty string validated per `FR-CFG-04`).
+- `/max-turns` displays the active `max_turns`; `/max-turns <n>` updates it after validating `n >= 1` integer (`FR-CFG-04`).
+- `/yes` displays the current skip-approval state and changes nothing; `/yes on` enables `skip_approval = true` and prints a visible warning that interactive approvals are disabled while never-allowed rules and the working-directory boundary still apply; `/yes off` restores `skip_approval = false`.
+- `/settings` displays all effective session settings (excluding `ANTHROPIC_API_KEY`).  
+*Acceptance:* Bare `/yes` leaves `skip_approval` unchanged; `/yes on` prints the warning and skips subsequent `write_file` prompts while still blocking `sudo`; `/max-turns banana` prints a validation error and keeps the previous limit; `/settings` shows current effective values without revealing the API key.
+
+**FR-SESS-04** In-session context and lifecycle commands MUST behave as follows:
+- `/context` prints the current `context_pct` and cumulative session input and output tokens.
+- `/compact` immediately runs history summarization (`FR-CTX-06`, `FR-CTX-07`) and reports before/after context percentage; if there are too few turns to summarize (`cut_idx == 0`), it MUST tell the user in one plain sentence and leave history unchanged.
+- `/clear` empties the message history and resets `context_pct` to `0.0%`, while keeping cumulative session token totals, the prompt counter, and all session settings intact.
+- `/exit` ends the session cleanly with exit code `0`.  
+*Acceptance:* `/clear` empties history and sets `/context` fill to `0.0%` without zeroing cumulative tokens or prompts handled; `/compact` on a 1-turn history outputs one plain sentence and makes zero API calls.
+
+**FR-SESS-05** After any early stop or interruption (`max_turns` limit or Ctrl+C cancellation), the session's shared history MUST remain valid for subsequent Anthropic API calls: every `tool_use` block in the last assistant message MUST have a matching `tool_result` block (using `"interrupted"` on Ctrl+C or `"stopped: turn limit reached"` on turn limit for any unexecuted call) before returning to the input prompt.  
+*Acceptance:* Interrupting a multi-tool response after tool 1 (leaving tool 2 unexecuted) or hitting `max_turns` on a tool-calling response still leaves history with a 1:1 `tool_result` for every `tool_use_id`, and a follow-up prompt succeeds cleanly.
+
+**FR-SESS-06** At an idle session input prompt, typing `/exit` or pressing Ctrl+D (`EOFError`) on an empty prompt MUST exit cleanly with code `0`. Pressing Ctrl+C once at an idle prompt MUST print `"Press Ctrl+C again to exit"`; pressing Ctrl+C a second time within a fixed 3-second window (measured via an injectable clock) MUST exit cleanly with code `0`. The first-press hint MUST reset after 3 seconds, when the user types any non-empty character/command, or when a prompt starts; a Ctrl+C that cancelled a running prompt MUST NOT count as the first idle press.  
+*Acceptance:* Using an injectable clock: two Ctrl+C signals 1 s apart at idle exit `0`; two Ctrl+C signals 4 s apart show the hint again without exiting; typing input or cancelling an active prompt resets the timer so a subsequent single idle Ctrl+C only prints the hint.
+
+**FR-SESS-07** Pressing Ctrl+C while a prompt is running MUST cancel the active prompt (waiting for any synchronous in-flight tool, signalling running sub-agents to cancel, repairing unexecuted `tool_use` blocks with `"interrupted"`, emitting `loop.interrupted`), preserve the session history, and return to the input prompt without exiting. Pressing Ctrl+C a second time while that cancellation is still in progress MUST force-quit immediately with exit code `130`.  
+*Acceptance:* A single SIGINT during prompt execution returns control to the session prompt with history preserved; a second SIGINT while cancellation teardown is still active terminates immediately with exit code `130`.
+
+**FR-SESS-08** Hitting per-prompt `max_turns` or `context_stop_pct` MUST stop only the current prompt with a plain one-sentence explanation (suggesting `/compact` or `/clear` when context is full) and return to the session input prompt. An HTTP 401 authentication failure MUST exit immediately with code `1` because an invalid `ANTHROPIC_API_KEY` cannot be fixed inside the session.  
+*Acceptance:* Both `max_turns` and `context_stop_pct` keep the session open for a subsequent prompt or `/compact`; a 401 API error exits the process with code `1`.
+
+**FR-SESS-09** On any normal session quit (`/exit`, Ctrl+D, or idle double Ctrl+C), the agent MUST print a concise end-of-session summary showing: total prompts handled, cumulative session input and output tokens, and the final context percentage.  
+*Acceptance:* Quitting a 2-prompt session with `/exit` prints prompts handled (`2`), cumulative tokens, and final context percentage before exiting with code `0`.
 
 ---
 
@@ -397,8 +448,8 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 
 ### 4.3 Performance (NFR-PERF)
 
-**NFR-PERF-01** The agent MUST start (from CLI invocation to first API call) in under 3 seconds on a standard developer laptop running the supported OS, excluding network latency.  
-*Acceptance:* Time from process start to first API call is under 3 seconds in 10 consecutive runs on a machine with ≥4 CPU cores and ≥8 GB RAM.
+**NFR-PERF-01** The agent MUST start (from CLI invocation to ready input prompt, or first API call when given an initial task) in under 3 seconds on a standard developer laptop running the supported OS, excluding network latency.  
+*Acceptance:* Time from process start to ready input prompt (or first API call) is under 3 seconds in 10 consecutive runs on a machine with ≥4 CPU cores and ≥8 GB RAM.
 
 **NFR-PERF-02** Event dispatch overhead (the time to call all registered listeners for one event, excluding listener execution time) MUST add less than 50 milliseconds per event.  
 *Acceptance:* A run with 100 no-op listeners shows less than 5 seconds of additional total overhead across all events in the run.
@@ -436,6 +487,9 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 **NFR-TEST-03** The approval system MUST be testable by injecting a mock approval listener that returns predetermined yes/no decisions.  
 *Acceptance:* Tests can verify agent behavior under any sequence of approval/denial decisions without user interaction.
 
+**NFR-TEST-04** The interactive session runner MUST be testable offline by passing scripted input lines (or a callable input source), an injectable clock (for the 3-second idle Ctrl+C window), and a mock provider, without launching a real terminal or PTY.  
+*Acceptance:* Multi-prompt, slash-command, idle/active Ctrl+C, and turn-limit recovery tests run deterministically in pytest using injected inputs and a mock provider.
+
 ---
 
 ## 5. Edge Cases and Failure Behavior
@@ -444,12 +498,13 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 
 | Scenario | Required Behavior |
 |----------|------------------|
-| Model returns a response with no content and no tool calls | Treated as a finished response; loop emits `loop.finished` and exits with code 0 |
+| Model returns a response with no content and no tool calls | Treated as a finished prompt; loop emits `loop.finished` and returns to session input |
 | Model returns a tool call for an unknown tool name | Error result returned: `{"error": "unknown tool: <name>"}`, loop continues |
 | API call receives no response within 120 seconds | Counted as a failure; retried per NFR-REL-02 |
-| Turn 1 immediately hits context limit (history already too large) | `context.limit_reached` emitted at startup; exits with code 1 and a clear message |
+| Prompt hits `max_turns` on a response containing `tool_use` blocks | Unexecuted tools do not run; synthetic `"stopped: turn limit reached"` error `tool_result`s keep history valid; stays in session |
 | `max_turns` is set to 0 in config | Startup validation error per FR-CFG-04; agent does not start |
-| Ctrl+C received between tool calls (not mid-tool) | Loop stops immediately after current iteration; `loop.interrupted` emitted; exits with code 130 |
+| Ctrl+C received between tool calls (not mid-tool) | Current prompt stops; unexecuted `tool_use` blocks get `"interrupted"` error `tool_result`s; `loop.interrupted` emitted; returns to input prompt |
+| Second Ctrl+C received while active prompt cancellation is still in progress | Force-quits immediately with exit code 130 |
 
 ### 5.2 Tools
 
@@ -476,10 +531,10 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 
 | Scenario | Required Behavior |
 |----------|------------------|
-| Summarization API call itself fails | Error is logged and displayed as a warning; original history is kept unchanged; the loop continues if context is still below `context_stop_pct` |
-| Summarization produces a result larger than the original messages it replaced | The unsummarized history is kept; `context.limit_reached` is emitted; agent stops with code 1 |
+| Summarization API call itself fails | Error is logged and displayed as a one-line warning; original history is kept unchanged; the loop continues if context is still below `context_stop_pct` |
+| Context reaches `context_stop_pct` (or HTTP 400 `"prompt too long"`) | `context.limit_reached` is emitted; current prompt stops with a plain message suggesting `/compact` or `/clear`; session stays open |
 | Estimated pre-call context pushes above warn threshold mid-turn | Summarization is triggered before the next API call; `context.warn` is emitted |
-| Context is at 95% before the first turn runs | `context.limit_reached` emitted at startup; agent exits with code 1 |
+| `/compact` called when there are too few turns to summarize (`cut_idx == 0`) | Prints one plain sentence explaining there are too few turns to summarize and makes no API call or history change |
 
 ### 5.5 Configuration
 
@@ -488,8 +543,22 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 | Config file exists but is not valid TOML | Startup error naming the file and the parse failure location |
 | `context_warn_pct` ≥ `context_stop_pct` | Startup validation error naming both fields |
 | `--config` path does not exist | Startup error: config file not found at the given path |
-| `ANTHROPIC_API_KEY` set but invalid | First API call returns 401; agent stops immediately with an authentication error (no retry) |
+| `ANTHROPIC_API_KEY` set but invalid | First API call returns 401; agent stops and exits immediately with code 1 and an authentication error (no retry) |
 | `shell_timeout_seconds` set to 0 | Startup validation error: timeout must be a positive integer |
+| In-session `/max-turns 0` or invalid setting | One-line validation error naming the field; previous setting kept; session stays open |
+
+### 5.6 Interactive Session and Slash Commands
+
+| Scenario | Required Behavior |
+|----------|------------------|
+| Unknown slash command e.g. `/foo` | Prints short error and hints `/help`; no API call made |
+| Bare `/yes` typed at prompt | Prints current skip-approval state; changes nothing |
+| `/yes on` typed at prompt | Sets `skip_approval=true` from next prompt and warns that interactive approvals are disabled while never-allowed and working-directory rules still apply |
+| Ctrl+C once at idle prompt | Prints `"Press Ctrl+C again to exit"`; resets if user waits > 3 s, types input, or starts a prompt |
+| Ctrl+C twice within 3 s at idle prompt | Prints short session summary and exits with code 0 |
+| Ctrl+C that cancelled a running prompt, followed by 1 idle Ctrl+C | Active cancellation does not count as first idle press; idle Ctrl+C prints `"Press Ctrl+C again to exit"` |
+| Ctrl+C during `[y/N]` approval prompt | Denies the tool call without executing, adds `"interrupted"` error result, cancels prompt, and returns to input prompt |
+| Ctrl+D at empty input prompt | Prints short session summary and exits with code 0 |
 
 ---
 
@@ -504,6 +573,7 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 - **C7:** context_window and max_output_tokens_reserved are configuration values. There is no built-in model table (FR-CFG-06).
 - **C8:** The agent assumes the working directory is on a local filesystem. Network-mounted filesystems are not tested and not guaranteed to work, particularly for path resolution and boundary enforcement.
 - **C9:** The agent does not detect or redact secrets in tool outputs. If `run_shell_command` produces output containing environment variables or credentials, that output is sent to the model as-is. This is a documented limitation.
+- **C10:** Terminal live status uses the `rich` library when stdout is a TTY and MUST fall back automatically to plain lines when stdout is not a TTY.
 
 ---
 
@@ -511,7 +581,9 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 
 The following are explicitly not part of this project:
 
-- **Session persistence:** saving conversation history and resuming a session after the process exits
+- **Session persistence and resume:** saving conversation history to disk or resuming a session after the process exits
+- **Separate non-interactive mode:** `devagent "<task>"` runs `<task>` as the first prompt and stays in the interactive session
+- **Anthropic extended-thinking API feature:** DevAgent never enables `thinking` on API requests or renders `ThinkingBlock`s (live `"Thinking..."` status reflects waiting on the API plus model interim text)
 - **Dollar cost estimation or display:** token counts are tracked; monetary cost is not calculated
 - **Multi-provider LLM support:** only Anthropic is supported at launch; a provider-agnostic interface is required (NFR-MAINT-02) but no second provider is implemented
 - **Browser automation, HTTP fetch, or any network tool** beyond the LLM API call

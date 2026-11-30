@@ -4,7 +4,7 @@ Reads the full text of a file and returns it as a ToolResult.
 
 The path boundary check is performed by Permission & Approval before
 this function is ever called — the tool trusts that any path it receives
-has already been validated (FR-TOOL-09, architecture §4.2 step 1).
+has already been validated (FR-TOOL-09, architecture section 4.2 step 1).
 """
 
 from __future__ import annotations

@@ -438,7 +438,7 @@ class TestStopThresholdAndSummarizationFailure:
         assert any(e.name == "context.limit_reached" for e in events)
 
     def test_summarization_failure_keeps_history_unchanged_and_proceeds_below_stop(self, tmp_path):
-        """Decision 16 / architecture §4.4: failed summarization keeps history intact and proceeds if < stop."""
+        """Decision 16 / architecture section 4.4: failed summarization keeps history intact and proceeds if < stop."""
         config = _make_config(tmp_path, summarization_keep_turns=2)
         ctx = ContextManager(config)
         ctx.record(input_tokens=80_000, output_tokens=0, cache_read_input_tokens=0)  # 80% (< 95%)
@@ -568,7 +568,7 @@ class TestLoopIntegrationAndPromptTooLong:
         assert "stop" in out.lower()
 
     def test_provider_http_400_fails_fast_without_retries(self, tmp_path):
-        """Decision 17 / architecture §5: HTTP 400 BadRequestError fails immediately on 1st attempt."""
+        """Decision 17 / architecture section 5: HTTP 400 BadRequestError fails immediately on 1st attempt."""
         config = _make_config(tmp_path)
         prov = AnthropicProvider(config)
 
