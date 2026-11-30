@@ -17,10 +17,15 @@ from devagent.events import EventEmitter
 from devagent.listeners.display import DisplayListener
 from devagent.listeners.logger import LoggerListener
 from devagent.loop import run_loop
+from devagent.models import Config
 from devagent.permissions import PermissionChecker
-from devagent.provider import AnthropicProvider, FatalProviderError, MockProvider
+from devagent.provider import AnthropicProvider, FatalProviderError
 from devagent.registry import ToolEntry, ToolRegistry
+from devagent.tools.list_directory import LIST_DIRECTORY_SCHEMA, list_directory
 from devagent.tools.read_file import READ_FILE_SCHEMA, read_file
+from devagent.tools.run_shell_command import RUN_SHELL_COMMAND_SCHEMA, run_shell_command
+from devagent.tools.search_files import SEARCH_FILES_SCHEMA, search_files
+from devagent.tools.write_file import WRITE_FILE_SCHEMA, write_file
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -42,18 +47,56 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _build_registry(config: ...) -> ToolRegistry:  # type: ignore[valid-type]
-    """Create the tool registry and register all Task-1 tools."""
+def _build_registry(config: Config) -> ToolRegistry:
+    """Create the tool registry and register all five tools (FR-TOOL-01, Task 2).
+
+    Default classifications (FR-PERM-01):
+      auto:     read_file, list_directory, search_files
+      requires: write_file, run_shell_command
+    Overridable via config.approval_required (FR-PERM-02).
+    """
     registry = ToolRegistry()
-    registry.register(
-        ToolEntry(
-            name="read_file",
-            function=read_file,
-            approval_category="auto",
-            path_arg_names=["path"],
-            json_schema=READ_FILE_SCHEMA,
-        )
-    )
+    req = set(config.approval_required)
+
+    def _cat(name: str) -> str:
+        return "requires" if name in req else "auto"
+
+    registry.register(ToolEntry(
+        name="read_file",
+        function=read_file,
+        approval_category=_cat("read_file"),  # type: ignore[arg-type]
+        path_arg_names=["path"],
+        json_schema=READ_FILE_SCHEMA,
+    ))
+    registry.register(ToolEntry(
+        name="write_file",
+        function=write_file,
+        approval_category=_cat("write_file"),  # type: ignore[arg-type]
+        path_arg_names=["path"],
+        json_schema=WRITE_FILE_SCHEMA,
+    ))
+    registry.register(ToolEntry(
+        name="list_directory",
+        function=list_directory,
+        approval_category=_cat("list_directory"),  # type: ignore[arg-type]
+        path_arg_names=["path"],
+        json_schema=LIST_DIRECTORY_SCHEMA,
+    ))
+    registry.register(ToolEntry(
+        name="search_files",
+        function=search_files,
+        approval_category=_cat("search_files"),  # type: ignore[arg-type]
+        path_arg_names=["directory"],
+        json_schema=SEARCH_FILES_SCHEMA,
+    ))
+    registry.register(ToolEntry(
+        name="run_shell_command",
+        function=run_shell_command,
+        approval_category=_cat("run_shell_command"),  # type: ignore[arg-type]
+        path_arg_names=[],
+        json_schema=RUN_SHELL_COMMAND_SCHEMA,
+    ))
+
     return registry
 
 
@@ -79,6 +122,8 @@ def main() -> None:
         "loop.started",
         "loop.turn_started",
         "loop.api_response",
+        "tool.approval_requested",
+        "tool.approved",
         "tool.started",
         "tool.finished",
         "tool.error",
@@ -136,11 +181,11 @@ def main() -> None:
     # Tool registry
     registry = _build_registry(config)
 
-    # Permission checker stub
+    # Permission checker — wire approval callable from display listener (Task 2)
     permission_checker = PermissionChecker()
-    # Task 2 wires the approval callable here
+    permission_checker.approval_gate = display.approval_prompt
 
-    # Context manager stub
+    # Context manager
     context_manager = ContextManager(config)
 
     # Run the loop
@@ -165,4 +210,3 @@ def main() -> None:
         logger.close()
 
     sys.exit(exit_code)
-

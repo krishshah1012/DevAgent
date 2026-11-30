@@ -182,6 +182,7 @@ Runs at two points each turn: (a) right after recording API response tokens, and
 | 5xx or network timeout | Exponential backoff (1 s, 2 s, 4 s); max 3 attempts total |
 | HTTP 429 | Wait `Retry-After` seconds if header present; else apply backoff; counts as one attempt |
 | HTTP 401 | Raise fatal error immediately; no retry |
+| HTTP 400 (including `"prompt too long"`) | Raise fatal error immediately; no retry. For `"prompt too long"`, Agent Loop emits `context.limit_reached` and exits 1 |
 | 3rd consecutive failure | Raise fatal error; Agent Loop catches it and shuts down cleanly |
 
 **Listener exceptions (Event Emitter):** Each listener call is wrapped in a try/except. On exception, the traceback is printed to stderr and delivery continues to the next listener. The loop never sees the exception.

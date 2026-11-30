@@ -169,7 +169,7 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 | `tool.error` | tool name (str), error message (str) |
 | `context.warn` | current context_pct (float), threshold (float) |
 | `context.summarizing` | — |
-| `context.summarized` | messages_removed (int), summary_length_tokens (int) |
+| `context.summarized` | messages_removed (int), summary_length_tokens (int), pct_before (float), pct_after (float) |
 | `context.limit_reached` | current context_pct (float) |
 | `loop.turn_limit_reached` | turn count (int) |
 | `loop.interrupted` | turn count (int) |
@@ -242,7 +242,7 @@ DevAgent is not a chat assistant, a code review tool, or an IDE plugin. It does 
 **FR-CTX-06** Summarization MUST be a single out-of-loop API call to the same configured model, with no tools available. The system prompt for the summarization call MUST instruct the model to preserve: the current task description, important file paths that have been mentioned, decisions that have been made, and unresolved errors.  
 *Acceptance:* The summarization API call has an empty tool list and a system prompt containing the four preservation topics listed above.
 
-**FR-CTX-07** After a successful summarization, the agent MUST replace the older portion of the history with a single summary message and retain the most recent `summarization_keep_turns` turns (default: 4) unchanged, where one turn is defined as one model response together with all tool calls and tool results belonging to that response. The cut MUST NOT occur between a tool-use block and its corresponding tool result; both always stay on the same side of the cut. The resulting history MUST fit below `context_warn_pct` before the next API call proceeds.  
+**FR-CTX-07** After a successful summarization, the agent MUST replace the older portion of the history with a single summary message and retain the most recent `summarization_keep_turns` turns (default: 4) unchanged, where one turn is defined as one model response together with all tool calls and tool results belonging to that response. The cut MUST NOT occur between a tool-use block and its corresponding tool result; both always stay on the same side of the cut. After summarization, the history SHOULD fit below `context_warn_pct`; if it does not, the loop proceeds without re-summarizing as long as `context_pct` is below `context_stop_pct` (and emits a visible warning event).  
 *Acceptance:* (a) After summarization, the history contains one summary message followed by exactly `summarization_keep_turns` complete turns. (b) No tool-use block appears in the retained turns without its matching tool result, and no tool result appears without its matching tool-use block. (c) The loop proceeds to the next turn, and `context_pct` is below `context_stop_pct`.
 
 **FR-CTX-08** If context_pct reaches or exceeds `context_stop_pct` (default: 95%) even after a summarization attempt, the agent MUST stop the loop cleanly, emit `context.limit_reached`, and exit with code 1. The agent MUST NOT crash.  

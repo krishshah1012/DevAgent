@@ -31,7 +31,7 @@ from devagent.models import (
 )
 from devagent.permissions import PermissionChecker
 from devagent.prompts import SYSTEM_PROMPT
-from devagent.provider import FatalProviderError
+from devagent.provider import FatalProviderError, PromptTooLongError
 from devagent.registry import ToolRegistry
 
 
@@ -91,24 +91,31 @@ def run_loop(
         # ── Turn started ─────────────────────────────────────────────────
         emitter.emit(_make_event("loop.turn_started", state.turn, {"turn": state.turn}))
 
-        # ── Context pre-call check (stub in Task 1 always returns "proceed") ─
-        new_chars = sum(
-            len(str(m.content)) for m in history if m.role == "tool"
-        ) if state.turn > 1 else 0
+        # ── Context pre-call check (FR-CTX-03, FR-CTX-05..08) ────────────
+        # Tool results are appended to history as role="user" messages whose
+        # content is a list of {"type": "tool_result", ...} dicts (Decision 18).
+        new_chars = 0
+        if state.turn > 1 and history and isinstance(history[-1].content, list):
+            new_chars = sum(
+                len(str(block.get("content", "")))
+                for block in history[-1].content
+                if isinstance(block, dict) and block.get("type") == "tool_result"
+            )
 
         ctx_result = context_manager.pre_call_check(
-            history, new_chars, emitter, provider
+            history, new_chars, emitter, provider, turn=state.turn
         )
         if ctx_result == "stop":
             # Context limit reached — exit 1 (FR-CTX-08)
             return 1
 
         # ── API call ──────────────────────────────────────────────────────
+        estimated_tokens = context_manager.estimate_tokens(new_chars, history=history)
         emitter.emit(
             _make_event(
                 "loop.api_request",
                 state.turn,
-                {"message_count": len(history), "estimated_tokens": 0},
+                {"message_count": len(history), "estimated_tokens": estimated_tokens},
             )
         )
 
@@ -118,7 +125,20 @@ def run_loop(
                 tool_schemas=tool_schemas,
                 system_prompt=system_prompt,
             )
-        except FatalProviderError as exc:
+        except PromptTooLongError as exc:
+            # HTTP 400 prompt too long — emit context.limit_reached and stop cleanly (exit 1)
+            emitter.emit(
+                _make_event(
+                    "context.limit_reached",
+                    state.turn,
+                    {
+                        "context_pct": context_manager.context_pct(),
+                        "reason": str(exc),
+                    },
+                )
+            )
+            return 1
+        except FatalProviderError:
             # Provider exhausted retries or hit a fatal error — stop loop
             # The CLI entry point will display the fatal reason
             raise
@@ -211,9 +231,10 @@ def run_loop(
             # Look up registry entry (needed by permission checker for path_arg_names)
             entry = registry.get(tool_name)
 
-            # Permission check
+            # Permission check — pass emitter so P&A can emit approval events
+            # (tool.approval_requested, tool.approved) without importing the loop
             approved, denial = permission_checker.check(
-                tool_name, tool_args, config, entry
+                tool_name, tool_args, config, entry, emitter
             )
 
             if not approved:

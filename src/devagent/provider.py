@@ -31,6 +31,11 @@ class _FatalProviderError(RuntimeError):
     pass
 
 
+class PromptTooLongError(_FatalProviderError):
+    """HTTP 400 caused by the prompt exceeding the model's context limit."""
+    pass
+
+
 # ── Provider protocol (NFR-MAINT-02) ─────────────────────────────────────────
 
 
@@ -137,6 +142,19 @@ class AnthropicProvider:
                     f"Detail: {exc}"
                 ) from exc
 
+            except anthropic.BadRequestError as exc:
+                # 400 — client request error; never retry (architecture §5)
+                msg_lower = str(exc).lower()
+                if "prompt is too long" in msg_lower or "prompt too long" in msg_lower:
+                    raise PromptTooLongError(
+                        f"Prompt exceeded the model's context limit (HTTP 400): {exc}.  "
+                        f"The agent will stop cleanly without making further API calls."
+                    ) from exc
+                raise _FatalProviderError(
+                    f"API rejected the request (HTTP 400): {exc}.  "
+                    f"The agent is stopping without retrying."
+                ) from exc
+
             except anthropic.RateLimitError as exc:
                 # 429 — respect Retry-After if present, else backoff (NFR-REL-03)
                 last_error = exc
@@ -145,7 +163,12 @@ class AnthropicProvider:
                     time.sleep(wait)
 
             except anthropic.APIStatusError as exc:
-                # 5xx server errors — retryable (NFR-REL-02)
+                # Only 5xx server errors are transient; fail fast on any other 4xx
+                if exc.status_code < 500:
+                    raise _FatalProviderError(
+                        f"API client error (HTTP {exc.status_code}): {exc}.  "
+                        f"The agent is stopping without retrying."
+                    ) from exc
                 last_error = exc
                 if attempt < _MAX_ATTEMPTS - 1:
                     time.sleep(_BACKOFF_SECONDS[attempt])

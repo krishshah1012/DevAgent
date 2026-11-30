@@ -1,20 +1,20 @@
-# DevAgent â€” Progress Tracker
+# DevAgent – Progress Tracker
 
 ## Status
 
 | # | Task | Status | Date Finished |
 |---|------|--------|---------------|
 | 1 | Tracer Bullet: project setup, core loop, one tool, stubs | Done | 2026-11-30 |
-| 2 | Remaining tools + full Permission & Approval | Not started | â€” |
-| 3 | Context Manager (token tracking + summarization) | Not started | â€” |
-| 4 | Sub-agents (runner, fan-out, cancellation) | Not started | â€” |
-| 5 | Complete display (all events + final summary + shutdown paths) | Not started | â€” |
-| 6 | Hardening (retries, edge cases, integration tests) | Not started | â€” |
+| 2 | Remaining tools + full Permission & Approval | Done | 2026-11-30 |
+| 3 | Context Manager (token tracking + summarization) | Done | 2026-11-30 |
+| 4 | Sub-agents (runner, fan-out, cancellation) | Not started | – |
+| 5 | Complete display (all events + final summary + shutdown paths) | Not started | – |
+| 6 | Hardening (retries, edge cases, integration tests) | Not started | – |
 
 ## Current Position
 
-- **Active task:** None â€” Task 1 is complete.
-- **Next task:** Task 2 â€” Remaining tools + full Permission & Approval pipeline.
+- **Active task:** None – Task 3 is complete.
+- **Next task:** Task 4 – Sub-agents (runner, fan-out, cancellation).
 
 ## Decision Log
 
@@ -29,32 +29,51 @@
 
 8. 2026-11-30 | Task 1 (bug fix post-completion) | Decision: fix `loop.finished` display order — print model text reply before the summary box | Reason: `display.py` was printing `Agent: <text>` after `_print_final_summary()`, so the agent's answer appeared below the ══ box, violating FR-CLI-02 ("model's text reply shown with that turn"). Fix: in the `loop.finished` handler, `print(f"\nAgent: {msg}")` is now called before `_print_final_summary()`. | Alternative considered: emit a separate `loop.text_response` event from the loop so the display can print text at `loop.api_response` time (deferred to Task 5 if needed)
 
+9. 2026-11-30 | Task 2 | Decision: `PermissionChecker.check()` receives `emitter` as an optional 5th parameter (default `None`) | Reason: the loop is the event-emission authority per architecture §2; P&A must emit `tool.approval_requested` and `tool.approved` without coupling to loop internals — passing `emitter` in makes the dependency explicit while `None` default preserves backward compatibility with all existing Phase 1 tests that do not pass it | Alternative considered: have the loop emit these events itself after getting the approval result — rejected because the checker cannot distinguish "denied at gate" from "skip-approval approved" after the fact.
+
+10. 2026-11-30 | Task 2 | Decision: `run_shell_command` uses `/bin/sh -c` on POSIX, `shell=True` on Windows (dev-only deviation D1) | Reason: C4 specifies `/bin/sh`; Windows does not have `/bin/sh`; a `shell=True` subprocess with the command string as the first positional arg is the simplest Windows-compatible equivalent | Alternative considered: `cmd.exe /c` explicitly — rejected because it uses a different escape model and would need separate testing.
+
+11. 2026-11-30 | Task 2 | Decision: `search_files` tries to compile `pattern` as a regex first; if `re.error` is raised it falls back to `fnmatch.translate(pattern)` as a glob | Reason: FR-TOOL-05 says "glob or regex" — users most commonly write regex; treating a failed regex as glob is the most transparent fallback | Alternative considered: require an explicit `--regex` / `--glob` flag in the args dict — rejected as over-engineering.
+
+12. 2026-11-30 | Task 2 | Decision: `run_shell_command` byte cap applied to combined stdout+stderr via a single `proc.communicate(timeout=…)` call | Reason: simplest safe approach; avoids chunk-reading complexity while still enforcing the cap; the cap suffix is appended to stdout bytes so the model always sees that output was cut | Alternative considered: read in chunks and stop early — rejected because it requires thread-based reading to avoid deadlock on large stderr.
+
+13. 2026-11-30 | Task 2 (bug fix) | Decision: add explicit `os.path.isdir()` pre-check in `search_files` before calling `os.walk()` | Reason: on Windows, `os.walk()` silently returns no entries for a nonexistent directory instead of raising `FileNotFoundError`, causing `search_files` to return "no matches" (is_error=False) for a path that doesn't exist — a misleading non-error that the model cannot distinguish from a real empty result | Alternative considered: rely on `os.walk()` to raise — this is not portable across platforms.
+
+14. 2026-11-30 | Task 2 (bug fix) | Decision: determine approval category from `config.approval_required` in both `cli._build_registry(config)` and `PermissionChecker.check()` Step 4 | Reason: FR-PERM-02 requires `approval_required` in config to override default tool classifications (`approval_required = []` lets `write_file` run without prompting); reading a hardcoded `ToolEntry.approval_category` ignored `config.approval_required`. Updating both keeps `ToolRegistry` accurate for inspection and guarantees direct `PermissionChecker.check()` callers respect `config.approval_required` | Alternative considered: derive category only in `_build_registry` — rejected because unit tests passing a default `ToolEntry` with a custom `Config` would still prompt.
+
+15. 2026-11-30 | Task 3 | Decision: when history remains `>= context_warn_pct` (and `< context_stop_pct`) after summarization, proceed without re-summarizing and emit a visible `context.warn` event | Reason: architecture §4.4 and `task.md` take precedence over the earlier wording of `FR-CTX-07` to prevent infinite summarization loops; `FR-CTX-07` in `requirements.md` updated to SHOULD | Alternative considered: loop or drop turns to force `< context_warn_pct`.
+
+16. 2026-11-30 | Task 3 | Decision: on summarization failure, keep history unchanged; proceed if `< context_stop_pct`, stop cleanly with `context.limit_reached` and exit 1 if `>= context_stop_pct`; add `pct_before` and `pct_after` to `context.summarized` payload and display them | Reason: architecture §4.4 / `task.md` specify preserving history on summarization failure (no turn-dropping fallback), while `pct_before`/`pct_after` make compression impact visible in display and logs (`FR-EVENT-02` updated) | Alternative considered: drop oldest turns on summarization failure (explicitly rejected by user).
+
+17. 2026-11-30 | Task 3 | Decision: fail fast without retries on HTTP 400 (`BadRequestError`) and all non-429 4xx errors in `AnthropicProvider`, and handle `"prompt too long"` in `run_loop()` by emitting `context.limit_reached`, displaying an NFR-USE-01 message, and returning exit code 1 | Reason: retrying a 400 `"prompt too long"` wastes time on an identical doomed payload; only 429, 5xx, and network errors are transient (`architecture.md` retry table updated) | Alternative considered: summarize-and-retry on 400 (rejected by user).
+
+18. 2026-11-30 | Task 3 | Decision: fix `loop.py` `new_chars` calculation to inspect the latest `user` tool-result message instead of `m.role == "tool"`, compute `estimated_tokens` for `loop.api_request`, and implement `ContextManager.add_subagent_tokens()` body now (wiring deferred to Task 4) | Reason: Anthropic tool results are stored in `Message(role="user", content=[{"type": "tool_result", ...}])`, so `m.role == "tool"` was always 0 and masked pre-call estimates (`FR-CTX-03`); `task.md` lists `add_subagent_tokens()` implementation in Task 3 Build and wiring in Task 4 | Alternative considered: change `loop.py` message roles (impossible — breaks Anthropic API format).
+
+19. 2026-11-30 | Task 3 | Decision: append `"Summarise the conversation above now."` on the prefix copy sent to the summarisation API call, treat empty summary text as a failure, and store the resulting summary in `history` as `role="user"` (`"[Conversation summary so far]\\n..."`) | Reason: real-API runs with `claude-haiku-5-5` showed that sending a prefix ending in `tool_result` with `tools=[]` and no trailing user prompt yielded 1 empty output token, and placing a summary with `role="assistant"` at `history[0]` caused the model to treat the history as having no user prompt and disclaim the task (`task.md` had suggested `role="assistant"`) | Alternative considered: keep `role="assistant"` (failed real-API verification).
+
 ## Deviations
 
-D1. **Windows dev environment** â€” `docs/requirements.md` section C1 states the target platform is Linux/macOS. Development and testing for Task 1 were performed on Windows (Python 3.12.10). All 50 offline tests pass. The symlink-outside-working-dir test is skipped on Windows (OSError/NotImplementedError from `os.symlink`). `shell_timeout_seconds` and `/bin/sh` are not exercised in Task 1 â€” they belong to Task 2.
+D1. **Windows dev environment** – `docs/requirements.md` section C1 states the target platform is Linux/macOS. Development and testing for Tasks 1–3 were performed on Windows (Python 3.12.10). All 118 offline tests pass (1 skipped: symlink test requires elevated privileges on Windows). `run_shell_command` uses `shell=True` on Windows instead of `/bin/sh -c` (C4); this is dev-only — the production target is POSIX.
+D2. **Summary message role (`role="user"`)** – `task.md` Task 3 notes replacing the prefix with one `assistant` message; per Decision 19, `history[0]` uses `role="user"` so Anthropic models retain the user-task context and alternate `user`/`assistant` roles cleanly.
+
+## Known Stubs
+
+| Module | Method/function | Filled in task |
+|--------|----------------|---------------|
+| `src/devagent/tools/` | `create_sub_agent` tool — not registered; recursion guard in `permissions.py` wired but tool absent | Task 4 |
+| `src/devagent/models.py` | `SubAgentResult` dataclass defined; not populated until runner exists | Task 4 |
+| `src/devagent/listeners/display.py` | `subagent.*` events subscribed in `cli.py` but not rendered yet | Task 5 |
 
 ## Needs Decision
 
-*(Empty â€” no open questions blocking Task 2.)*
+*(Empty – conflicts resolved in Decisions 15–17.)*
 
-## Notes for the Next Agent
+## Notes for the Next Agent (Task 4)
 
-**How the agent loop works (loop.py):**
-`run_loop(prompt, config, registry, emitter, provider, context_mgr)` runs a synchronous turn cycle. Each turn calls `provider.complete()` with the current message history, checks `stop_reason`, dispatches tool calls one by one (checking `AgentState.interrupted` before each dispatch), appends results, and loops. The loop exits when the model returns `"end_turn"` with no tool calls, the turn limit is reached, or SIGINT is received. The loop emits events (`loop_started`, `turn_started`, `api_response`, `tool_call`, `tool_result`, `loop_done`, `turn_limit_reached`, `loop_interrupted`) but does **no** printing, logging, or prompting itself.
+**How the Context Manager and summarization work (plain-English summary):**
+After every model reply, the Context Manager records the billed input, cached-input, and output tokens to track cumulative session totals and calculate how full the model's context window is. Before each new API call, it checks both that actual fullness and a quick estimate that adds roughly one token per four characters of newly arrived tool output. If either crosses the warning threshold (for example 75%), it walks backward through the conversation to keep the most recent complete turns untouched—never separating a tool call from its result—and asks the model to condense everything older into one short summary message. If the summary call fails, the original history is left intact and the run keeps going unless the hard stop limit is hit. If the context reaches the stop limit (for example 95%) or the API rejects a prompt as too long, the agent emits `context.limit_reached` and exits cleanly with code 1.
 
-**How events work (events.py):**
-`EventEmitter.emit(event_name, payload, turn)` calls all registered listeners in registration order. Listener exceptions are caught and logged to `sys.stderr`; they never propagate or stop other listeners. Display and Logger subscribe to events via `emitter.on(event_name, handler)` before `run_loop` is called.
-
-**How the PermissionChecker stub works (permissions.py):**
-`PermissionChecker.check(tool_name, tool_input, config)` currently only enforces the path-boundary rule: any `path` argument that resolves outside `config.working_dir` (or is a symlink pointing outside) returns `(False, ToolResult(error="..."))`. All other tools return `(True, None)`. Task 2 replaces this stub with the full 7-step pipeline (auto-approved list, shell blocklist, approval_required prompting, etc.).
-
-**How the ContextManager stub works (context.py):**
-`ContextManager.check_and_summarize(messages, config, provider)` always returns `(messages, "proceed", 0.0)` â€” it does no token counting or summarization. Task 3 fills in the real implementation.
-
-**What Task 2 will rely on from Task 1:**
-- All shared dataclasses from `src/devagent/models.py` (especially `Config`, `ToolResult`, `Event`).
-- `ToolRegistry` and `ToolEntry` from `src/devagent/registry.py` â€” Task 2 registers additional tools.
-- `PermissionChecker.check()` interface in `src/devagent/permissions.py` â€” Task 2 replaces the stub body.
-- The agent loop's tool dispatch pattern in `src/devagent/loop.py` â€” Task 2 adds `write_file`, `list_directory`, `search_files`, `run_shell_command`.
-- `Config.shell_blocklist` and `Config.approval_required` already parsed and available on the config object.
-- The event emitter and all event names are stable â€” do not rename them.
+**How `add_subagent_tokens` and loop wiring work for Task 4:**
+- `context_manager.add_subagent_tokens(input_tokens, output_tokens)` is implemented and ready in `src/devagent/context.py`. Task 4's Sub-agent Runner should call it after each sub-agent finishes without mutating `UsageTotals` directly.
+- Each sub-agent thread runs a fresh `run_loop` with its own `ContextManager(sub_config)` and private `EventEmitter`, `is_subagent=True` (Step 3 recursion guard in `permissions.py` already blocks nested `create_sub_agent` calls), and a read-only registry (`read_file`, `list_directory`, `search_files`).
+- HTTP 400 (`BadRequestError`) and other non-429 4xx errors fail fast in `AnthropicProvider` without retries; `"prompt too long"` raises `PromptTooLongError` and exits `1` via `context.limit_reached`.
