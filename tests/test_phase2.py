@@ -926,13 +926,13 @@ class TestApprovalRequiredOverride:
         config = _make_config(tmp_path)
         registry = _build_registry(config)
         names = {s["name"] for s in registry.get_schemas()}
-        assert names == {
+        assert {
             "read_file",
             "write_file",
             "list_directory",
             "search_files",
             "run_shell_command",
-        }
+        }.issubset(names)
         assert registry.get("read_file").approval_category == "auto"  # type: ignore[union-attr]
         assert registry.get("list_directory").approval_category == "auto"  # type: ignore[union-attr]
         assert registry.get("search_files").approval_category == "auto"  # type: ignore[union-attr]

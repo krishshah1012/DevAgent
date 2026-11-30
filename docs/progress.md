@@ -7,14 +7,14 @@
 | 1 | Tracer Bullet: project setup, core loop, one tool, stubs | Done | 2026-11-30 |
 | 2 | Remaining tools + full Permission & Approval | Done | 2026-11-30 |
 | 3 | Context Manager (token tracking + summarization) | Done | 2026-11-30 |
-| 4 | Sub-agents (runner, fan-out, cancellation) | Not started | – |
+| 4 | Sub-agents (runner, fan-out, cancellation) | Done | 2026-11-30 |
 | 5 | Complete display (all events + final summary + shutdown paths) | Not started | – |
 | 6 | Hardening (retries, edge cases, integration tests) | Not started | – |
 
 ## Current Position
 
-- **Active task:** None – Task 3 is complete.
-- **Next task:** Task 4 – Sub-agents (runner, fan-out, cancellation).
+- **Active task:** None – Task 4 is complete.
+- **Next task:** Task 5 – Complete display (all events + final summary + shutdown paths).
 
 ## Decision Log
 
@@ -51,29 +51,33 @@
 
 19. 2026-11-30 | Task 3 | Decision: append `"Summarise the conversation above now."` on the prefix copy sent to the summarisation API call, treat empty summary text as a failure, and store the resulting summary in `history` as `role="user"` (`"[Conversation summary so far]\\n..."`) | Reason: real-API runs with `claude-haiku-5-5` showed that sending a prefix ending in `tool_result` with `tools=[]` and no trailing user prompt yielded 1 empty output token, and placing a summary with `role="assistant"` at `history[0]` caused the model to treat the history as having no user prompt and disclaim the task (`task.md` had suggested `role="assistant"`) | Alternative considered: keep `role="assistant"` (failed real-API verification).
 
+20. 2026-11-30 | Task 4 | Decision: guard `EventEmitter.on()` and `EventEmitter.emit()` with a `threading.RLock`, and emit `subagent.started` / `subagent.finished` / `subagent.failed` (including `agent_id`) from each worker thread inside the semaphore slot | Reason: `task.md` does not specify thread synchronisation for shared terminal/log listeners, and emitting start/finish inside the worker makes real concurrent overlap observable via timestamps and `agent_id` in `devagent.log` while the `RLock` prevents interleaved prints and JSON lines | Alternative considered: emit all `subagent.*` events sequentially on the parent thread before/after `wait_all` (would hide actual overlap timestamps).
+
+21. 2026-11-30 | Task 4 | Decision: build sub-agent `Config` copies via `dataclasses.replace(config, is_subagent=True, approval_required=())` with a read-only `ToolRegistry` (`read_file`, `list_directory`, `search_files`) | Reason: ensures sub-agents share the parent's model, context limits, and `working_dir` (`FR-SUB-07`, `FR-SUB-08`) while never blocking on an interactive approval gate even if a parent config overrode `approval_required` (`FR-SUB-02`, `task.md` line 300); Step 3 recursion guard and omitted tool schemas both block `write_file`, `run_shell_command`, and `create_sub_agent` | Alternative considered: keep `config.approval_required` on sub-agent (risks denying `read_file` with no approval gate).
+
+22. 2026-11-30 | Task 4 | Decision: add a `threading.Lock` around `MockProvider.complete()` and update `test_phase2.py`'s Phase 2 registry test to `.issubset` after `create_sub_agent` completed the 6-tool registry | Reason: `MockProvider._index += 1` would race under concurrent sub-agent threads without a lock, and `cli._build_registry()` now registers all 6 tools per `FR-TOOL-01` (verified exactly in `test_phase4.py`) | Alternative considered: remove the Phase 2 registry test (forbidden).
+
 ## Deviations
 
-D1. **Windows dev environment** – `docs/requirements.md` section C1 states the target platform is Linux/macOS. Development and testing for Tasks 1–3 were performed on Windows (Python 3.12.10). All 118 offline tests pass (1 skipped: symlink test requires elevated privileges on Windows). `run_shell_command` uses `shell=True` on Windows instead of `/bin/sh -c` (C4); this is dev-only — the production target is POSIX.
+D1. **Windows dev environment** – `docs/requirements.md` section C1 states the target platform is Linux/macOS. Development and testing for Tasks 1–4 were performed on Windows (Python 3.12.10). All 129 offline tests pass (1 skipped: symlink test requires elevated privileges on Windows). `run_shell_command` uses `shell=True` on Windows instead of `/bin/sh -c` (C4); this is dev-only — the production target is POSIX.
 D2. **Summary message role (`role="user"`)** – `task.md` Task 3 notes replacing the prefix with one `assistant` message; per Decision 19, `history[0]` uses `role="user"` so Anthropic models retain the user-task context and alternate `user`/`assistant` roles cleanly.
 
 ## Known Stubs
 
 | Module | Method/function | Filled in task |
 |--------|----------------|---------------|
-| `src/devagent/tools/` | `create_sub_agent` tool — not registered; recursion guard in `permissions.py` wired but tool absent | Task 4 |
-| `src/devagent/models.py` | `SubAgentResult` dataclass defined; not populated until runner exists | Task 4 |
 | `src/devagent/listeners/display.py` | `subagent.*` events subscribed in `cli.py` but not rendered yet | Task 5 |
 
 ## Needs Decision
 
-*(Empty – conflicts resolved in Decisions 15–17.)*
+*(Empty – no open questions blocking Task 5.)*
 
-## Notes for the Next Agent (Task 4)
+## Notes for the Next Agent (Task 5)
 
-**How the Context Manager and summarization work (plain-English summary):**
-After every model reply, the Context Manager records the billed input, cached-input, and output tokens to track cumulative session totals and calculate how full the model's context window is. Before each new API call, it checks both that actual fullness and a quick estimate that adds roughly one token per four characters of newly arrived tool output. If either crosses the warning threshold (for example 75%), it walks backward through the conversation to keep the most recent complete turns untouched—never separating a tool call from its result—and asks the model to condense everything older into one short summary message. If the summary call fails, the original history is left intact and the run keeps going unless the hard stop limit is hit. If the context reaches the stop limit (for example 95%) or the API rejects a prompt as too long, the agent emits `context.limit_reached` and exits cleanly with code 1.
+**How sub-agents work (plain-English summary):**
+When the model requests one or more `create_sub_agent` calls in a response, the parent loop collects all of them into a batch instead of running them one by one. A Sub-agent Runner launches each task in its own worker thread, using a semaphore to cap how many run at the same time (`max_subagent_concurrency`) while any extra requests wait for a free slot. Every sub-agent gets a clean, empty conversation history, its own context tracker, a private internal event emitter, and a strictly read-only toolset (`read_file`, `list_directory`, `search_files`), with a guard blocking nested sub-agents. When all workers finish (or hit a turn/error/cancel limit), their final answers—or structured error objects if one failed—are returned to the parent in exact request order, and their token counts are added to the session totals without shrinking or filling the parent's own context window.
 
-**How `add_subagent_tokens` and loop wiring work for Task 4:**
-- `context_manager.add_subagent_tokens(input_tokens, output_tokens)` is implemented and ready in `src/devagent/context.py`. Task 4's Sub-agent Runner should call it after each sub-agent finishes without mutating `UsageTotals` directly.
-- Each sub-agent thread runs a fresh `run_loop` with its own `ContextManager(sub_config)` and private `EventEmitter`, `is_subagent=True` (Step 3 recursion guard in `permissions.py` already blocks nested `create_sub_agent` calls), and a read-only registry (`read_file`, `list_directory`, `search_files`).
-- HTTP 400 (`BadRequestError`) and other non-429 4xx errors fail fast in `AnthropicProvider` without retries; `"prompt too long"` raises `PromptTooLongError` and exits `1` via `context.limit_reached`.
+**What Task 5 relies on from Tasks 1–4:**
+- `subagent.started`, `subagent.finished`, and `subagent.failed` events are already emitted on the parent `EventEmitter` (with `agent_id`, `task`, and `result`/`error` in the payload) and already subscribed to `display.handle` in `cli.py`.
+- `EventEmitter.emit()` uses a `threading.RLock`, so `DisplayListener` prints from concurrent workers will not interleave.
+- Sub-agent SIGINT cancellation (`cancel_event` in `run_loop` and `SubAgentRunner`) is wired and returns exit code `130`.

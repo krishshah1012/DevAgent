@@ -241,7 +241,7 @@ These shapes are fixed after Task 1. Later tasks add to them; they never reshape
     - Collect the last `config.summarization_keep_turns` complete turns as the "tail". Everything before is the "prefix".
     - Emit `context.summarizing`.
     - Call `provider.complete(prefix_messages, tool_schemas=[], system_prompt=SUMMARIZATION_PROMPT)` where `SUMMARIZATION_PROMPT` is a constant in `src/devagent/prompts.py` (not `SYSTEM_PROMPT`; a separate summarization-only constant). The prompt must instruct the model to preserve: current task, important file paths, decisions made, unresolved errors (FR-CTX-06).
-    - **Success**: replace the prefix slice in the history list with one assistant message whose content is the summary text. Emit `context.summarized` with `messages_removed` and `summary_length_tokens` (approximate: `len(summary_text) // 4`).
+    - **Success**: replace the prefix slice in the history list with one user message whose content is the summary text. Emit `context.summarized` with `messages_removed` and `summary_length_tokens` (approximate: `len(summary_text) // 4`).
     - **Failure** (provider raises any error): log warning via emitter (use `tool.error` or a plain print to stderr â€” do not crash). Keep history unchanged. If `context_pct < context_stop_pct`, proceed.
     - **Post-summarisation still above warn but below stop**: proceed without re-summarising this cycle (do not loop).
 

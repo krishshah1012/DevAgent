@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import signal
 import sys
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -33,6 +34,8 @@ from devagent.permissions import PermissionChecker
 from devagent.prompts import SYSTEM_PROMPT
 from devagent.provider import FatalProviderError, PromptTooLongError
 from devagent.registry import ToolRegistry
+from devagent.subagent import SubAgentRunner
+from devagent.tools.create_sub_agent import subagent_result_to_tool_result
 
 
 def _now() -> str:
@@ -52,16 +55,28 @@ def run_loop(
     registry: ToolRegistry,
     permission_checker: PermissionChecker,
     context_manager: ContextManager,
+    cancel_event: threading.Event | None = None,
 ) -> int:
     """Run the agent loop for the given task description.
 
     Returns an exit code the CLI should pass to sys.exit().
     """
     state = AgentState()
+    runner_cancel_event = cancel_event if cancel_event is not None else threading.Event()
+    subagent_runner = SubAgentRunner(
+        config=config,
+        provider=provider,
+        emitter=emitter,
+        cancel_event=runner_cancel_event,
+    )
 
-    # Install SIGINT handler — sets the interrupted flag; never kills mid-tool
+    def _is_interrupted() -> bool:
+        return state.interrupted or runner_cancel_event.is_set()
+
+    # Install SIGINT handler — sets the interrupted flag and notifies sub-agents
     def _sigint_handler(signum: int, frame: Any) -> None:
         state.interrupted = True
+        runner_cancel_event.set()
 
     # Only install signal handler in the main thread (sub-agents run in threads)
     try:
@@ -82,7 +97,7 @@ def run_loop(
         state.turn += 1
 
         # ── SIGINT check at start of turn ────────────────────────────────
-        if state.interrupted:
+        if _is_interrupted():
             emitter.emit(
                 _make_event("loop.interrupted", state.turn, {"turn": state.turn})
             )
@@ -211,12 +226,13 @@ def run_loop(
             )
             return 0
 
-        # ── Dispatch tool calls sequentially ─────────────────────────────
-        tool_results: list[ToolResult] = []
+        # ── Dispatch tool calls sequentially (deferring sub-agents to batch) ──
+        result_slots: list[ToolResult | None] = [None] * len(tool_use_blocks)
+        pending_subagents: list[tuple[int, ToolUseBlock, str]] = []
 
-        for tool_block in tool_use_blocks:
+        for idx, tool_block in enumerate(tool_use_blocks):
             # Check SIGINT before each tool (FR-LOOP-09: "at the start of each tool dispatch")
-            if state.interrupted:
+            if _is_interrupted():
                 emitter.emit(
                     _make_event(
                         "loop.interrupted", state.turn, {"turn": state.turn}
@@ -258,10 +274,10 @@ def run_loop(
                         },
                     )
                 )
-                tool_results.append(denied_result)
+                result_slots[idx] = denied_result
                 continue
 
-            # Execute the tool
+            # Execute the tool (or queue create_sub_agent for concurrent fan-out)
             emitter.emit(
                 _make_event(
                     "tool.started",
@@ -269,6 +285,26 @@ def run_loop(
                     {"tool_name": tool_name, "args": tool_args},
                 )
             )
+
+            if tool_name == "create_sub_agent" and entry is not None:
+                sub_task = str(tool_args.get("task", "")).strip()
+                if not sub_task:
+                    err_res = ToolResult(
+                        tool_use_id=tool_id,
+                        content="missing required argument: task",
+                        is_error=True,
+                    )
+                    emitter.emit(
+                        _make_event(
+                            "tool.error",
+                            state.turn,
+                            {"tool_name": tool_name, "error": err_res.content},
+                        )
+                    )
+                    result_slots[idx] = err_res
+                else:
+                    pending_subagents.append((idx, tool_block, sub_task))
+                continue
 
             try:
                 if entry is not None:
@@ -294,7 +330,7 @@ def run_loop(
                         {"tool_name": tool_name, "error": str(exc)},
                     )
                 )
-                tool_results.append(result)
+                result_slots[idx] = result
                 continue
 
             # Stamp the tool_use_id onto the result
@@ -324,7 +360,64 @@ def run_loop(
                     )
                 )
 
-            tool_results.append(result)
+            result_slots[idx] = result
+
+        # ── Fan out queued create_sub_agent calls concurrently (FR-SUB-03) ──
+        if pending_subagents:
+            if _is_interrupted():
+                emitter.emit(
+                    _make_event(
+                        "loop.interrupted", state.turn, {"turn": state.turn}
+                    )
+                )
+                return 130
+
+            batch_outcomes = subagent_runner.run_batch_with_turns(
+                [sub_task for _idx, _tb, sub_task in pending_subagents]
+            )
+
+            # Aggregate sub-agent tokens into session totals without changing
+            # the parent's context_pct (FR-SUB-09).
+            total_sub_in = sum(res.input_tokens for res, _turns in batch_outcomes)
+            total_sub_out = sum(res.output_tokens for res, _turns in batch_outcomes)
+            context_manager.add_subagent_tokens(total_sub_in, total_sub_out)
+
+            for (slot_idx, tb, _sub_task), (sub_res, turns_done) in zip(
+                pending_subagents, batch_outcomes
+            ):
+                tr = subagent_result_to_tool_result(
+                    sub_res, turns_completed=turns_done, tool_use_id=tb.id
+                )
+                if tr.is_error:
+                    emitter.emit(
+                        _make_event(
+                            "tool.error",
+                            state.turn,
+                            {"tool_name": "create_sub_agent", "error": tr.content},
+                        )
+                    )
+                else:
+                    emitter.emit(
+                        _make_event(
+                            "tool.finished",
+                            state.turn,
+                            {
+                                "tool_name": "create_sub_agent",
+                                "result_summary": tr.content[:200],
+                            },
+                        )
+                    )
+                result_slots[slot_idx] = tr
+
+            if _is_interrupted():
+                emitter.emit(
+                    _make_event(
+                        "loop.interrupted", state.turn, {"turn": state.turn}
+                    )
+                )
+                return 130
+
+        tool_results: list[ToolResult] = [tr for tr in result_slots if tr is not None]
 
         # ── Append all tool results to history (FR-LOOP-06) ──────────────
         tool_result_content: list[dict[str, Any]] = [

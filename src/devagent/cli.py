@@ -21,6 +21,7 @@ from devagent.models import Config
 from devagent.permissions import PermissionChecker
 from devagent.provider import AnthropicProvider, FatalProviderError
 from devagent.registry import ToolEntry, ToolRegistry
+from devagent.tools.create_sub_agent import CREATE_SUB_AGENT_SCHEMA, create_sub_agent
 from devagent.tools.list_directory import LIST_DIRECTORY_SCHEMA, list_directory
 from devagent.tools.read_file import READ_FILE_SCHEMA, read_file
 from devagent.tools.run_shell_command import RUN_SHELL_COMMAND_SCHEMA, run_shell_command
@@ -48,10 +49,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _build_registry(config: Config) -> ToolRegistry:
-    """Create the tool registry and register all five tools (FR-TOOL-01, Task 2).
+    """Create the tool registry and register all six tools (FR-TOOL-01, Task 4).
 
     Default classifications (FR-PERM-01):
-      auto:     read_file, list_directory, search_files
+      auto:     read_file, list_directory, search_files, create_sub_agent
       requires: write_file, run_shell_command
     Overridable via config.approval_required (FR-PERM-02).
     """
@@ -95,6 +96,13 @@ def _build_registry(config: Config) -> ToolRegistry:
         approval_category=_cat("run_shell_command"),  # type: ignore[arg-type]
         path_arg_names=[],
         json_schema=RUN_SHELL_COMMAND_SCHEMA,
+    ))
+    registry.register(ToolEntry(
+        name="create_sub_agent",
+        function=create_sub_agent,
+        approval_category=_cat("create_sub_agent"),  # type: ignore[arg-type]
+        path_arg_names=[],
+        json_schema=CREATE_SUB_AGENT_SCHEMA,
     ))
 
     return registry

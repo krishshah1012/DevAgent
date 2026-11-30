@@ -13,6 +13,7 @@ returns them in order — it never makes network calls (NFR-TEST-01).
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, Protocol
 
@@ -211,6 +212,7 @@ class MockProvider:
         """responses: the ordered list to return, one per complete() call."""
         self._responses = list(responses)
         self._index = 0
+        self._lock = threading.Lock()
 
     def complete(
         self,
@@ -219,13 +221,14 @@ class MockProvider:
         system_prompt: str,
     ) -> ModelResponse:
         """Return the next scripted response.  Raises if script is exhausted."""
-        if self._index >= len(self._responses):
-            raise _FatalProviderError(
-                f"MockProvider script exhausted after {self._index} calls."
-            )
-        response = self._responses[self._index]
-        self._index += 1
-        return response
+        with self._lock:
+            if self._index >= len(self._responses):
+                raise _FatalProviderError(
+                    f"MockProvider script exhausted after {self._index} calls."
+                )
+            response = self._responses[self._index]
+            self._index += 1
+            return response
 
 
 # Re-export _FatalProviderError so the loop can catch it without importing provider internals
