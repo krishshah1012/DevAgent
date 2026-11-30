@@ -1,0 +1,319 @@
+"""DevAgent — Agent Loop.
+
+The core control loop.  Responsibilities:
+  • Own and maintain message History.
+  • Call the provider, dispatch tool calls, emit events.
+  • Check stop conditions (turn limit, SIGINT flag, context limit).
+  • Never do any I/O, logging, or user prompting directly (FR-LOOP-07).
+    All external effects go through the EventEmitter.
+
+Returns an exit code (int): 0 = done/turn-limit, 1 = fatal error,
+130 = interrupted (FR-CLI-06).
+"""
+
+from __future__ import annotations
+
+import signal
+import sys
+from datetime import datetime, timezone
+from typing import Any
+
+from devagent.context import ContextManager
+from devagent.events import EventEmitter
+from devagent.models import (
+    AgentState,
+    Config,
+    Event,
+    Message,
+    ModelResponse,
+    ToolResult,
+    ToolUseBlock,
+)
+from devagent.permissions import PermissionChecker
+from devagent.prompts import SYSTEM_PROMPT
+from devagent.provider import FatalProviderError
+from devagent.registry import ToolRegistry
+
+
+def _now() -> str:
+    """Return current UTC time as ISO 8601 string."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _make_event(name: str, turn: int | None, payload: dict[str, Any]) -> Event:
+    return Event(name=name, turn=turn, timestamp=_now(), payload=payload)
+
+
+def run_loop(
+    task: str,
+    config: Config,
+    emitter: EventEmitter,
+    provider: Any,          # Provider protocol; Any avoids circular import
+    registry: ToolRegistry,
+    permission_checker: PermissionChecker,
+    context_manager: ContextManager,
+) -> int:
+    """Run the agent loop for the given task description.
+
+    Returns an exit code the CLI should pass to sys.exit().
+    """
+    state = AgentState()
+
+    # Install SIGINT handler — sets the interrupted flag; never kills mid-tool
+    def _sigint_handler(signum: int, frame: Any) -> None:
+        state.interrupted = True
+
+    # Only install signal handler in the main thread (sub-agents run in threads)
+    try:
+        signal.signal(signal.SIGINT, _sigint_handler)
+    except (OSError, ValueError):
+        # ValueError raised when not in main thread; sub-agents skip handler
+        pass
+
+    # Build initial history: one user message with the task (FR-LOOP-01)
+    history: list[Message] = [Message(role="user", content=task)]
+    system_prompt = SYSTEM_PROMPT.format(working_dir=config.working_dir)
+    tool_schemas = registry.get_schemas()
+
+    # Emit loop.started
+    emitter.emit(_make_event("loop.started", None, {"task": task}))
+
+    while True:
+        state.turn += 1
+
+        # ── SIGINT check at start of turn ────────────────────────────────
+        if state.interrupted:
+            emitter.emit(
+                _make_event("loop.interrupted", state.turn, {"turn": state.turn})
+            )
+            return 130
+
+        # ── Turn started ─────────────────────────────────────────────────
+        emitter.emit(_make_event("loop.turn_started", state.turn, {"turn": state.turn}))
+
+        # ── Context pre-call check (stub in Task 1 always returns "proceed") ─
+        new_chars = sum(
+            len(str(m.content)) for m in history if m.role == "tool"
+        ) if state.turn > 1 else 0
+
+        ctx_result = context_manager.pre_call_check(
+            history, new_chars, emitter, provider
+        )
+        if ctx_result == "stop":
+            # Context limit reached — exit 1 (FR-CTX-08)
+            return 1
+
+        # ── API call ──────────────────────────────────────────────────────
+        emitter.emit(
+            _make_event(
+                "loop.api_request",
+                state.turn,
+                {"message_count": len(history), "estimated_tokens": 0},
+            )
+        )
+
+        try:
+            response: ModelResponse = provider.complete(
+                messages=history,
+                tool_schemas=tool_schemas,
+                system_prompt=system_prompt,
+            )
+        except FatalProviderError as exc:
+            # Provider exhausted retries or hit a fatal error — stop loop
+            # The CLI entry point will display the fatal reason
+            raise
+
+        # ── Record tokens in context manager ──────────────────────────────
+        context_manager.record(
+            response.input_tokens,
+            response.output_tokens,
+            response.cache_read_input_tokens,
+        )
+
+        # ── Emit api_response ─────────────────────────────────────────────
+        emitter.emit(
+            _make_event(
+                "loop.api_response",
+                state.turn,
+                {
+                    "input_tokens": response.input_tokens,
+                    "output_tokens": response.output_tokens,
+                    "context_pct": context_manager.context_pct(),
+                    "session_input_tokens": context_manager.session_input_tokens,
+                    "session_output_tokens": context_manager.session_output_tokens,
+                },
+            )
+        )
+
+        # ── Append assistant message to history ───────────────────────────
+        # Build the assistant content: list of raw content block dicts
+        assistant_content: list[dict[str, Any]] = []
+        final_text = ""
+        tool_use_blocks: list[ToolUseBlock] = []
+
+        for block in response.content_blocks:
+            if isinstance(block, ToolUseBlock):
+                tool_use_blocks.append(block)
+                assistant_content.append(
+                    {
+                        "type": "tool_use",
+                        "id": block.id,
+                        "name": block.name,
+                        "input": block.input,
+                    }
+                )
+            else:
+                # TextBlock from SDK
+                text = getattr(block, "text", "")
+                if text:
+                    final_text = text
+                assistant_content.append({"type": "text", "text": text})
+
+        history.append(Message(role="assistant", content=assistant_content))
+
+        # ── Stop: no tool calls → task complete ───────────────────────────
+        if not tool_use_blocks:
+            emitter.emit(
+                _make_event(
+                    "loop.finished",
+                    state.turn,
+                    {"turn": state.turn, "final_message": final_text},
+                )
+            )
+            return 0
+
+        # ── Turn limit check ──────────────────────────────────────────────
+        if state.turn >= config.max_turns:
+            emitter.emit(
+                _make_event(
+                    "loop.turn_limit_reached", state.turn, {"turn": state.turn}
+                )
+            )
+            return 0
+
+        # ── Dispatch tool calls sequentially ─────────────────────────────
+        tool_results: list[ToolResult] = []
+
+        for tool_block in tool_use_blocks:
+            # Check SIGINT before each tool (FR-LOOP-09: "at the start of each tool dispatch")
+            if state.interrupted:
+                emitter.emit(
+                    _make_event(
+                        "loop.interrupted", state.turn, {"turn": state.turn}
+                    )
+                )
+                return 130
+
+            tool_name = tool_block.name
+            tool_args = tool_block.input
+            tool_id = tool_block.id
+
+            # Look up registry entry (needed by permission checker for path_arg_names)
+            entry = registry.get(tool_name)
+
+            # Permission check
+            approved, denial = permission_checker.check(
+                tool_name, tool_args, config, entry
+            )
+
+            if not approved:
+                # denial is a ToolResult from the permission checker
+                assert denial is not None
+                denial.tool_use_id = tool_id  # type: ignore[misc]
+                # ToolResult is a dataclass; we need a mutable copy
+                denied_result = ToolResult(
+                    tool_use_id=tool_id,
+                    content=denial.content,
+                    is_error=True,
+                )
+                emitter.emit(
+                    _make_event(
+                        "tool.denied",
+                        state.turn,
+                        {
+                            "tool_name": tool_name,
+                            "args": tool_args,
+                            "reason": denial.content,
+                        },
+                    )
+                )
+                tool_results.append(denied_result)
+                continue
+
+            # Execute the tool
+            emitter.emit(
+                _make_event(
+                    "tool.started",
+                    state.turn,
+                    {"tool_name": tool_name, "args": tool_args},
+                )
+            )
+
+            try:
+                if entry is not None:
+                    result = entry.function(tool_args, config)
+                else:
+                    # Unknown tool name — produce error result, loop continues (FR-LOOP-05)
+                    result = ToolResult(
+                        tool_use_id=tool_id,
+                        content=f"unknown tool: {tool_name}",
+                        is_error=True,
+                    )
+            except Exception as exc:
+                # Uncaught tool exception → error result; loop continues (FR-LOOP-05)
+                result = ToolResult(
+                    tool_use_id=tool_id,
+                    content=str(exc),
+                    is_error=True,
+                )
+                emitter.emit(
+                    _make_event(
+                        "tool.error",
+                        state.turn,
+                        {"tool_name": tool_name, "error": str(exc)},
+                    )
+                )
+                tool_results.append(result)
+                continue
+
+            # Stamp the tool_use_id onto the result
+            result = ToolResult(
+                tool_use_id=tool_id,
+                content=result.content,
+                is_error=result.is_error,
+            )
+
+            if result.is_error:
+                emitter.emit(
+                    _make_event(
+                        "tool.error",
+                        state.turn,
+                        {"tool_name": tool_name, "error": result.content},
+                    )
+                )
+            else:
+                emitter.emit(
+                    _make_event(
+                        "tool.finished",
+                        state.turn,
+                        {
+                            "tool_name": tool_name,
+                            "result_summary": result.content[:200],
+                        },
+                    )
+                )
+
+            tool_results.append(result)
+
+        # ── Append all tool results to history (FR-LOOP-06) ──────────────
+        tool_result_content: list[dict[str, Any]] = [
+            {
+                "type": "tool_result",
+                "tool_use_id": tr.tool_use_id,
+                "content": tr.content,
+                "is_error": tr.is_error,
+            }
+            for tr in tool_results
+        ]
+        history.append(Message(role="user", content=tool_result_content))
+
