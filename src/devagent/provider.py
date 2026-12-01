@@ -201,10 +201,79 @@ def _retry_after_seconds(exc: anthropic.RateLimitError) -> float | None:
 # ── Mock provider ─────────────────────────────────────────────────────────────
 
 
+def _validate_messages_strict(messages: list[Message]) -> None:
+    """Validate Anthropic 1:1 tool_use / tool_result pairing across history.
+
+    Matches the real API's rejection of orphaned tool_use or tool_result blocks
+    so history corruption bugs fail offline in MockProvider tests.
+    """
+    for idx, msg in enumerate(messages):
+        content = msg.content
+        if not isinstance(content, list):
+            continue
+
+        if msg.role == "assistant":
+            tool_use_ids = [
+                str(b["id"])
+                for b in content
+                if isinstance(b, dict) and b.get("type") == "tool_use"
+            ]
+            if not tool_use_ids:
+                continue
+            if idx + 1 >= len(messages):
+                raise _FatalProviderError(
+                    "Invalid message history (HTTP 400 equivalent): "
+                    f"tool_use ids {tool_use_ids} have no following tool_result block."
+                )
+            next_msg = messages[idx + 1]
+            if next_msg.role != "user" or not isinstance(next_msg.content, list):
+                raise _FatalProviderError(
+                    "Invalid message history (HTTP 400 equivalent): "
+                    f"tool_use ids {tool_use_ids} must be followed by user tool_result blocks."
+                )
+            result_ids = [
+                str(b["tool_use_id"])
+                for b in next_msg.content
+                if isinstance(b, dict) and b.get("type") == "tool_result"
+            ]
+            missing = [tid for tid in tool_use_ids if tid not in result_ids]
+            if missing:
+                raise _FatalProviderError(
+                    "Invalid message history (HTTP 400 equivalent): "
+                    f"missing tool_result for tool_use ids {missing}."
+                )
+
+        elif msg.role == "user":
+            result_ids = [
+                str(b["tool_use_id"])
+                for b in content
+                if isinstance(b, dict) and b.get("type") == "tool_result"
+            ]
+            if not result_ids:
+                continue
+            if idx == 0 or messages[idx - 1].role != "assistant" or not isinstance(messages[idx - 1].content, list):
+                raise _FatalProviderError(
+                    "Invalid message history (HTTP 400 equivalent): "
+                    f"orphaned tool_result ids {result_ids} have no preceding tool_use."
+                )
+            prev_use_ids = {
+                str(b["id"])
+                for b in messages[idx - 1].content
+                if isinstance(b, dict) and b.get("type") == "tool_use"
+            }
+            extra = [tid for tid in result_ids if tid not in prev_use_ids]
+            if extra:
+                raise _FatalProviderError(
+                    "Invalid message history (HTTP 400 equivalent): "
+                    f"orphaned tool_result ids {extra} do not match preceding tool_use."
+                )
+
+
 class MockProvider:
     """Returns scripted ModelResponse objects in sequence.
 
-    Raises IndexError (or a custom message) if the script is exhausted.
+    Enforces strict Anthropic tool_use/tool_result history pairing before
+    returning each scripted response.
     Used for all offline tests (NFR-TEST-01).
     """
 
@@ -220,7 +289,8 @@ class MockProvider:
         tool_schemas: list[dict[str, Any]],
         system_prompt: str,
     ) -> ModelResponse:
-        """Return the next scripted response.  Raises if script is exhausted."""
+        """Validate messages strictly and return the next scripted response."""
+        _validate_messages_strict(messages)
         with self._lock:
             if self._index >= len(self._responses):
                 raise _FatalProviderError(

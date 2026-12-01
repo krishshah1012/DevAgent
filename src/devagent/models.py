@@ -126,16 +126,29 @@ class UsageTotals:
 
 @dataclass
 class AgentState:
-    """Mutable per-run state owned by Agent Loop.
+    """Mutable per-prompt state owned by Agent Loop.
 
     interrupted is set True by the SIGINT handler; the loop checks it at
-    the start of each tool dispatch (FR-LOOP-09).
-    stop_reason is set just before the loop exits, for the final summary.
+    the start of each tool dispatch.
+    stop_reason is set just before the loop returns to the Session.
     """
 
     turn: int = 0
     interrupted: bool = False
     stop_reason: str | None = None
+
+
+@dataclass
+class SessionState:
+    """Mutable process-lifetime state owned by Session (Task 4.5).
+
+    Shared across prompts until /clear or process exit; never saved to disk.
+    """
+
+    config: Config
+    history: list[Message] = field(default_factory=list)
+    prompts_completed: int = 0
+    in_prompt: bool = False
 
 
 @dataclass

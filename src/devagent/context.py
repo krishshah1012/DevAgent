@@ -101,6 +101,13 @@ class ContextManager:
         self._last_input: int = 0
         self._last_output: int = 0
         self._last_cache_read: int = 0
+        self._last_summarize_failed: bool = False
+
+    def clear_current_context(self) -> None:
+        """Reset current context fill to 0.0% after /clear, preserving UsageTotals."""
+        self._last_input = 0
+        self._last_output = 0
+        self._last_cache_read = 0
 
     def _usable_window(self) -> int:
         """Return usable context tokens (total window minus reserved output)."""
@@ -193,6 +200,33 @@ class ContextManager:
 
         return "proceed"
 
+    def compact(
+        self,
+        history: list[Message],
+        emitter: EventEmitter,
+        provider: Any,
+        turn: int | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        """Run history summarisation immediately (used by pre_call_check and /compact).
+
+        Returns (outcome, info) where outcome is one of:
+          "too_few_turns" - not enough turns to trim; zero API calls made
+          "summarized"    - prefix replaced; info contains pct_before, pct_after
+          "failed"        - summarisation call failed; history unchanged
+          "stop"          - context_stop_pct reached/exceeded
+        """
+        cut_idx = _find_cut_index(history, self._config.summarization_keep_turns)
+        if cut_idx == 0:
+            return "too_few_turns", {}
+
+        pct_before = self.context_pct()
+        result = self._summarize(history, pct_before, emitter, provider, turn)
+        if result == "stop":
+            return "stop", {"pct_before": pct_before, "pct_after": self.context_pct()}
+        if self._last_summarize_failed:
+            return "failed", {"pct_before": pct_before, "pct_after": self.context_pct()}
+        return "summarized", {"pct_before": pct_before, "pct_after": self.context_pct()}
+
     def _summarize(
         self,
         history: list[Message],
@@ -202,6 +236,7 @@ class ContextManager:
         turn: int | None,
     ) -> str:
         """Summarise older turns in place, preserving recent turns intact."""
+        self._last_summarize_failed = False
         cut_idx = _find_cut_index(history, self._config.summarization_keep_turns)
         if cut_idx == 0:
             # Fewer than keep_turns turns exist — nothing older can be compressed.
@@ -236,6 +271,7 @@ class ContextManager:
             if not summary_text:
                 raise ValueError("summarisation response contained no text")
         except Exception as exc:
+            self._last_summarize_failed = True
             # Architecture section 4.4 / Decision 16: keep history unchanged on failure
             emitter.emit(
                 Event(

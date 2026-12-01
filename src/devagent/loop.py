@@ -17,7 +17,7 @@ import signal
 import sys
 import threading
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from devagent.context import ContextManager
 from devagent.events import EventEmitter
@@ -47,6 +47,39 @@ def _make_event(name: str, turn: int | None, payload: dict[str, Any]) -> Event:
     return Event(name=name, turn=turn, timestamp=_now(), payload=payload)
 
 
+def _append_tool_results(history: list[Message], results: list[ToolResult]) -> None:
+    """Append tool_result blocks as one user message (Anthropic API invariant)."""
+    if not results:
+        return
+    tool_result_content: list[dict[str, Any]] = [
+        {
+            "type": "tool_result",
+            "tool_use_id": tr.tool_use_id,
+            "content": tr.content,
+            "is_error": tr.is_error,
+        }
+        for tr in results
+    ]
+    history.append(Message(role="user", content=tool_result_content))
+
+
+def _fill_unexecuted_results(
+    tool_use_blocks: list[ToolUseBlock],
+    result_slots: list[ToolResult | None],
+    reason: str,
+) -> list[ToolResult]:
+    """Ensure every pending tool_use gets a ToolResult (synthetic error if unexecuted)."""
+    completed: list[ToolResult] = []
+    for tb, existing in zip(tool_use_blocks, result_slots):
+        if existing is not None:
+            completed.append(existing)
+        else:
+            completed.append(
+                ToolResult(tool_use_id=tb.id, content=reason, is_error=True)
+            )
+    return completed
+
+
 def run_loop(
     task: str,
     config: Config,
@@ -56,10 +89,15 @@ def run_loop(
     permission_checker: PermissionChecker,
     context_manager: ContextManager,
     cancel_event: threading.Event | None = None,
+    history: list[Message] | None = None,
 ) -> int:
     """Run the agent loop for the given task description.
 
-    Returns an exit code the CLI should pass to sys.exit().
+    When ``history`` is provided, appends the new user message to it in place
+    and preserves all tool_use/tool_result invariants across outcomes so the
+    caller can continue the session with subsequent prompts.
+
+    Returns an exit code: 0 = done/turn-limit, 1 = context limit, 130 = interrupted.
     """
     state = AgentState()
     runner_cancel_event = cancel_event if cancel_event is not None else threading.Event()
@@ -78,26 +116,71 @@ def run_loop(
         state.interrupted = True
         runner_cancel_event.set()
 
+    prev_sigint_handler: Any = None
+    sigint_installed = False
     # Only install signal handler in the main thread (sub-agents run in threads)
     try:
+        prev_sigint_handler = signal.getsignal(signal.SIGINT)
         signal.signal(signal.SIGINT, _sigint_handler)
+        sigint_installed = True
     except (OSError, ValueError):
         # ValueError raised when not in main thread; sub-agents skip handler
         pass
 
-    # Build initial history: one user message with the task (FR-LOOP-01)
-    history: list[Message] = [Message(role="user", content=task)]
+    # Build or extend history with the new user prompt (FR-LOOP-01, FR-SESS-02)
+    if history is None:
+        history = [Message(role="user", content=task)]
+    else:
+        history.append(Message(role="user", content=task))
     system_prompt = SYSTEM_PROMPT.format(working_dir=config.working_dir)
     tool_schemas = registry.get_schemas()
 
     # Emit loop.started
     emitter.emit(_make_event("loop.started", None, {"task": task}))
 
+    try:
+        return _execute_turns(
+            state=state,
+            history=history,
+            system_prompt=system_prompt,
+            tool_schemas=tool_schemas,
+            config=config,
+            emitter=emitter,
+            provider=provider,
+            registry=registry,
+            permission_checker=permission_checker,
+            context_manager=context_manager,
+            subagent_runner=subagent_runner,
+            is_interrupted=_is_interrupted,
+        )
+    finally:
+        if sigint_installed and prev_sigint_handler is not None:
+            try:
+                signal.signal(signal.SIGINT, prev_sigint_handler)
+            except (OSError, ValueError):
+                pass
+
+
+def _execute_turns(
+    state: AgentState,
+    history: list[Message],
+    system_prompt: str,
+    tool_schemas: list[dict[str, Any]],
+    config: Config,
+    emitter: EventEmitter,
+    provider: Any,
+    registry: ToolRegistry,
+    permission_checker: PermissionChecker,
+    context_manager: ContextManager,
+    subagent_runner: SubAgentRunner,
+    is_interrupted: Callable[[], bool],
+) -> int:
+    """Execute turns for a single prompt until completion, limit, or interrupt."""
     while True:
         state.turn += 1
 
         # ── SIGINT check at start of turn ────────────────────────────────
-        if _is_interrupted():
+        if is_interrupted():
             emitter.emit(
                 _make_event("loop.interrupted", state.turn, {"turn": state.turn})
             )
@@ -183,7 +266,7 @@ def run_loop(
         # ── Append assistant message to history ───────────────────────────
         # Build the assistant content: list of raw content block dicts
         assistant_content: list[dict[str, Any]] = []
-        final_text = ""
+        text_parts: list[str] = []
         tool_use_blocks: list[ToolUseBlock] = []
 
         for block in response.content_blocks:
@@ -201,10 +284,20 @@ def run_loop(
                 # TextBlock from SDK
                 text = getattr(block, "text", "")
                 if text:
-                    final_text = text
+                    text_parts.append(text)
                 assistant_content.append({"type": "text", "text": text})
 
+        final_text = "\n\n".join(text_parts)
         history.append(Message(role="assistant", content=assistant_content))
+
+        if tool_use_blocks and final_text:
+            emitter.emit(
+                _make_event(
+                    "loop.assistant_text",
+                    state.turn,
+                    {"turn": state.turn, "text": final_text},
+                )
+            )
 
         # ── Stop: no tool calls → task complete ───────────────────────────
         if not tool_use_blocks:
@@ -219,6 +312,12 @@ def run_loop(
 
         # ── Turn limit check ──────────────────────────────────────────────
         if state.turn >= config.max_turns:
+            synthetic_results = _fill_unexecuted_results(
+                tool_use_blocks,
+                [None] * len(tool_use_blocks),
+                "stopped: turn limit reached",
+            )
+            _append_tool_results(history, synthetic_results)
             emitter.emit(
                 _make_event(
                     "loop.turn_limit_reached", state.turn, {"turn": state.turn}
@@ -232,7 +331,11 @@ def run_loop(
 
         for idx, tool_block in enumerate(tool_use_blocks):
             # Check SIGINT before each tool (FR-LOOP-09: "at the start of each tool dispatch")
-            if _is_interrupted():
+            if is_interrupted():
+                repaired = _fill_unexecuted_results(
+                    tool_use_blocks, result_slots, "interrupted"
+                )
+                _append_tool_results(history, repaired)
                 emitter.emit(
                     _make_event(
                         "loop.interrupted", state.turn, {"turn": state.turn}
@@ -364,7 +467,11 @@ def run_loop(
 
         # ── Fan out queued create_sub_agent calls concurrently (FR-SUB-03) ──
         if pending_subagents:
-            if _is_interrupted():
+            if is_interrupted():
+                repaired = _fill_unexecuted_results(
+                    tool_use_blocks, result_slots, "interrupted"
+                )
+                _append_tool_results(history, repaired)
                 emitter.emit(
                     _make_event(
                         "loop.interrupted", state.turn, {"turn": state.turn}
@@ -409,7 +516,11 @@ def run_loop(
                     )
                 result_slots[slot_idx] = tr
 
-            if _is_interrupted():
+            if is_interrupted():
+                repaired = _fill_unexecuted_results(
+                    tool_use_blocks, result_slots, "interrupted"
+                )
+                _append_tool_results(history, repaired)
                 emitter.emit(
                     _make_event(
                         "loop.interrupted", state.turn, {"turn": state.turn}
@@ -417,17 +528,10 @@ def run_loop(
                 )
                 return 130
 
-        tool_results: list[ToolResult] = [tr for tr in result_slots if tr is not None]
+        tool_results = _fill_unexecuted_results(
+            tool_use_blocks, result_slots, "interrupted"
+        )
 
         # ── Append all tool results to history (FR-LOOP-06) ──────────────
-        tool_result_content: list[dict[str, Any]] = [
-            {
-                "type": "tool_result",
-                "tool_use_id": tr.tool_use_id,
-                "content": tr.content,
-                "is_error": tr.is_error,
-            }
-            for tr in tool_results
-        ]
-        history.append(Message(role="user", content=tool_result_content))
+        _append_tool_results(history, tool_results)
 

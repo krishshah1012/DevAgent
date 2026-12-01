@@ -16,11 +16,11 @@ from devagent.context import ContextManager
 from devagent.events import EventEmitter
 from devagent.listeners.display import DisplayListener
 from devagent.listeners.logger import LoggerListener
-from devagent.loop import run_loop
 from devagent.models import Config
 from devagent.permissions import PermissionChecker
 from devagent.provider import AnthropicProvider, FatalProviderError
 from devagent.registry import ToolEntry, ToolRegistry
+from devagent.session import Session
 from devagent.tools.create_sub_agent import CREATE_SUB_AGENT_SCHEMA, create_sub_agent
 from devagent.tools.list_directory import LIST_DIRECTORY_SCHEMA, list_directory
 from devagent.tools.read_file import READ_FILE_SCHEMA, read_file
@@ -34,7 +34,12 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="devagent",
         description="A minimal terminal coding agent.",
     )
-    parser.add_argument("task", help="Natural-language task description.")
+    parser.add_argument(
+        "task",
+        nargs="?",
+        default=None,
+        help="Optional initial task prompt; starts interactive session afterward.",
+    )
     parser.add_argument("--model", metavar="NAME", help="Override model name.")
     parser.add_argument("--max-turns", type=int, metavar="N", help="Override turn limit.")
     parser.add_argument("--yes", action="store_true", help="Skip approval prompts.")
@@ -108,10 +113,10 @@ def _build_registry(config: Config) -> ToolRegistry:
     return registry
 
 
-def main() -> None:
-    """CLI entry point.  Wires components and runs the agent loop."""
+def main(argv: list[str] | None = None) -> None:
+    """CLI entry point.  Wires components and runs the interactive session."""
     parser = _build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Load config (exits 1 on any validation or missing-key error)
     config = load_config(
@@ -127,9 +132,12 @@ def main() -> None:
     # Display listener
     display = DisplayListener()
     for event_name in [
+        "session.started",
+        "session.finished",
         "loop.started",
         "loop.turn_started",
         "loop.api_response",
+        "loop.assistant_text",
         "tool.approval_requested",
         "tool.approved",
         "tool.started",
@@ -152,10 +160,13 @@ def main() -> None:
     # Logger listener
     logger = LoggerListener(config)
     for event_name in [
+        "session.started",
+        "session.finished",
         "loop.started",
         "loop.turn_started",
         "loop.api_request",
         "loop.api_response",
+        "loop.assistant_text",
         "tool.approval_requested",
         "tool.approved",
         "tool.denied",
@@ -196,18 +207,19 @@ def main() -> None:
     # Context manager
     context_manager = ContextManager(config)
 
-    # Run the loop
-    exit_code = 1  # default to error; overwritten by run_loop
+    # Run the interactive session (FR-SESS-01)
+    exit_code = 1  # default to error; overwritten by Session.run
     try:
-        exit_code = run_loop(
-            task=args.task,
+        session = Session(
             config=config,
-            emitter=emitter,
             provider=provider,
+            emitter=emitter,
             registry=registry,
             permission_checker=permission_checker,
             context_manager=context_manager,
+            initial_task=args.task,
         )
+        exit_code = session.run()
     except FatalProviderError as exc:
         display.print_fatal(str(exc))
         exit_code = 1
@@ -218,3 +230,7 @@ def main() -> None:
         logger.close()
 
     sys.exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()
