@@ -28,7 +28,7 @@ from devagent.models import (
     ToolUseBlock,
 )
 from devagent.permissions import PermissionChecker
-from devagent.provider import FatalProviderError, MockProvider
+from devagent.provider import FatalProviderError, InvalidApiKeyError, MockProvider
 from devagent.registry import ToolEntry, ToolRegistry
 from devagent.session import Session
 from devagent.tools.read_file import READ_FILE_SCHEMA, read_file
@@ -492,8 +492,8 @@ def test_cli_initial_task_and_401_exit_codes(
     assert exc1.value.code == 0
     assert mock_ok.recorded_messages[0][0].content == "initial task"
 
-    # Case 2: no positional task + 401 FatalProviderError exits 1
-    mock_fail = _RecordingProvider([FatalProviderError("Authentication failed (401)")])
+    # Case 2: no positional task + 401 InvalidApiKeyError exits 1
+    mock_fail = _RecordingProvider([InvalidApiKeyError("Authentication failed (401)")])
     monkeypatch.setattr(cli, "AnthropicProvider", lambda _cfg: mock_fail)
     lines = iter(["try something"])
     monkeypatch.setattr(builtins, "input", lambda _prompt="": next(lines))

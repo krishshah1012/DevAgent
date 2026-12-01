@@ -208,6 +208,10 @@ def main(argv: list[str] | None = None) -> None:
     context_manager = ContextManager(config)
 
     # Run the interactive session (FR-SESS-01)
+    def _cleanup_on_force_exit() -> None:
+        display.stop()
+        logger.close()
+
     exit_code = 1  # default to error; overwritten by Session.run
     try:
         session = Session(
@@ -218,6 +222,8 @@ def main(argv: list[str] | None = None) -> None:
             permission_checker=permission_checker,
             context_manager=context_manager,
             initial_task=args.task,
+            display=display,
+            on_force_exit=_cleanup_on_force_exit,
         )
         exit_code = session.run()
     except FatalProviderError as exc:
@@ -227,6 +233,7 @@ def main(argv: list[str] | None = None) -> None:
         display.print_fatal(f"Unexpected error: {exc}")
         exit_code = 1
     finally:
+        display.stop()
         logger.close()
 
     sys.exit(exit_code)

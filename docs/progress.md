@@ -9,14 +9,14 @@
 | 3 | Context Manager (token tracking + summarization) | Done | 2026-11-30 |
 | 4 | Sub-agents (runner, fan-out, cancellation) | Done | 2026-11-30 |
 | 4.5 | Interactive Session runner, per-prompt loop & history repair | Done | 2026-12-01 |
-| 4.6 | In-session settings slash commands & two-stage Ctrl+C | Not started | – |
+| 4.6 | In-session settings slash commands & two-stage Ctrl+C | Done | 2026-12-01 |
 | 5 | Live status display (`rich` + plain fallback), interim text & shutdown paths | Not started | – |
 | 6 | Hardening (retries, edge cases, interactive integration tests) | Not started | – |
 
 ## Current Position
 
-- **Last completed:** Task 4.5 – Interactive Session runner, per-prompt loop & history repair.
-- **Next task:** Task 4.6 – In-session settings slash commands & two-stage Ctrl+C.
+- **Last completed:** Task 4.6 – In-session settings slash commands & two-stage Ctrl+C.
+- **Next task:** Task 5 – Live status display (`rich` + plain fallback), interim text & shutdown paths.
 
 ## Decision Log
 
@@ -64,34 +64,37 @@
 25. 2026-12-01 | Task 4.5 | Decision: `MockProvider.complete()` runs `_validate_messages_strict(messages)` to enforce 1:1 Anthropic `tool_use` / `tool_result` pairing | Reason: ensures unclosed `tool_use` or orphaned `tool_result` history corruption bugs fail immediately in offline tests just as the live API rejects them with HTTP 400 | Alternative considered: permissive `MockProvider` (masks history invariants).
 26. 2026-12-01 | Task 4.5 | Decision: `run_loop()` accepts optional shared `history`, restores any previous `SIGINT` handler in `finally:`, and repairs unexecuted `tool_use` blocks with synthetic error `ToolResult`s (`"stopped: turn limit reached"` without running pending tools on `max_turns`; `"interrupted"` for unexecuted tools/sub-agents on `SIGINT`) | Reason: preserves valid API history across every prompt stop path while leaving standalone `run_loop(..., history=None)` callers unchanged | Alternative considered: popping the assistant `tool_use` message on interrupt/turn-limit (rejected: loses model's explanation and already-executed tool results).
 27. 2026-12-01 | Task 4.5 | Decision: `FatalProviderError` propagates out of `Session.run()` to `cli.main()` (which prints the fatal message and exits 1), and `cli.py` adds `if __name__ == "__main__": main()` plus optional `argv` on `main()` | Reason: keeps all I/O/exit handling in `cli.py` consistent with Decision 3 and lets both `devagent` console script and `python -m devagent.cli` run cleanly | Alternative considered: catching `FatalProviderError` inside `Session.run()`.
+28. 2026-12-01 | Task 4.6 | Decision: extract `validate_model` and `validate_max_turns` in `config.py` raising `ValueError`, reused in `_validate()` (startup exit 1) and `Session` (error printed without mutating settings) | Reason: enforces identical `FR-CFG-04`/`FR-CFG-05` validation at startup and in-session without code duplication, while keeping unrecognized model names allowed (`FR-CFG-06`) | Alternative considered: separate validation helpers inside `session.py`.
+29. 2026-12-01 | Task 4.6 | Decision: add `InvalidApiKeyError(_FatalProviderError)` for HTTP 401 and handle non-401 `FatalProviderError`s inside `Session._run_prompt()` with an `NFR-USE-01` message (popping the unanswered prompt user message if failure happened before any assistant turn, preserving mid-prompt history), plus `update_config()` on `AnthropicProvider` and `ContextManager` | Reason: avoids colliding with `anthropic.AuthenticationError`, updates cached frozen `Config` when `/model` runs, and prevents a mistyped `/model` or transient exhaustion from killing the session (`FR-SESS-08`, `architecture.md` section 4.5) | Alternative considered: letting every `FatalProviderError` terminate the process.
+30. 2026-12-01 | Task 4.6 | Decision: `Session` installs one main-thread `SIGINT` handler (`run_loop(..., manage_sigint=False)`), raises `KeyboardInterrupt` at idle or during `DisplayListener.approval_prompt`, sets `AgentState.cancelling`/`interrupted` + `cancel_event` on active Ctrl+C, repairs approval cancellations in `loop.py` with `"interrupted"` `ToolResult`s, and calls `on_force_exit` (`display.stop()`, `logger.close()`) before `force_exit_fn(130)` (`os._exit(130)`) on 2nd Ctrl+C while `cancelling` | Reason: POSIX PEP 475 and Windows console `input()` retry/block unless `KeyboardInterrupt` unwinds `input()`, flushing avoids losing tail events on `os._exit(130)`, and injectable `clock`/`force_exit_fn`/`input_fn` keep Ctrl+C behavior deterministically testable in pytest (`FR-SESS-06`, `FR-SESS-07`, `FR-CLI-03`, `NFR-TEST-04`) | Alternative considered: re-installing `SIGINT` inside every `run_loop` call.
+31. 2026-12-01 | Task 4.6 | Decision: include `"model": config.model` in the `loop.api_request` event payload | Reason: records the effective model used by each request in `devagent.log` after runtime `/model` changes | Alternative considered: logging model only in `session.started`.
 
 ## Deviations
 
-D1. **Windows dev environment** – `docs/requirements.md` section C1 states the target platform is Linux/macOS. Development and testing for Tasks 1–4.5 were performed on Windows (Python 3.12.10). Offline tests pass with 1 skipped (`test_symlink_outside_rejected`, requires elevated privileges on Windows). `run_shell_command` uses `shell=True` on Windows instead of `/bin/sh -c` (C4); this is dev-only — the production target is POSIX.
+D1. **Windows dev environment** – `docs/requirements.md` section C1 states the target platform is Linux/macOS. Development and testing for Tasks 1–4.6 were performed on Windows (Python 3.12.10). Offline tests pass with 1 skipped (`test_symlink_outside_rejected`, requires elevated privileges on Windows). `run_shell_command` uses `shell=True` on Windows instead of `/bin/sh -c` (C4); this is dev-only — the production target is POSIX.
 D2. **Summary message role (`role="user"`)** – `task.md` Task 3 notes replacing the prefix with one `assistant` message; per Decision 19, `history[0]` uses `role="user"` so Anthropic models retain the user-task context and alternate `user`/`assistant` roles cleanly.
 
 ## Known Limitations
 
 - **Multi-line paste:** multi-line paste submits each line as a separate prompt because Task 4.5 uses plain single-line `input()`. Workaround: ask the agent to read a file (`read_file`).
+- **Piped stdin without `--yes`:** when running `devagent` from piped `stdin` with skip-approval OFF, `DisplayListener.approval_prompt()` reads sequentially from `sys.stdin` and can consume the next piped line. Workaround: pass `--yes` on piped runs or include explicit `y`/`n` approval lines in piped input.
 
 ## Known Stubs
 
 | Module | Method/function | Filled in task |
 |--------|----------------|---------------|
-| `src/devagent/session.py` | `_clock` stored for idle double-Ctrl+C timeout; Task 4.6 adds `SessionState.idle_ctrl_c_at`, `AgentState.cancelling`, settings slash commands, and quit summary | Task 4.6 |
-| `src/devagent/listeners/display.py` | `subagent.*`, `session.*`, and `loop.assistant_text` subscribed in `cli.py` but not rendered yet | Task 5 |
+| `src/devagent/listeners/display.py` | `stop()` no-op and `subagent.*`, `session.*`, `loop.assistant_text` display formatting | Task 5 |
 
 ## Needs Decision
 
-*(Empty – no open questions blocking Task 4.6.)*
+- Manual Ctrl+C interactive verification on Windows (idle double press, active cancel, parallel sub-agent cancel, force-quit 130, and approval prompt cancel) — awaiting manual verification by owner.
 
-## Notes for the Next Agent (Task 4.6)
+## Notes for the Next Agent (Task 5)
 
-**How session, shared history, and history repair work (plain-English summary):**
-`Session` owns one shared `SessionState` (`history`, `prompts_completed`, `in_prompt`) and one `ContextManager`, optionally runs an initial CLI task first, and then loops reading single lines via `input()` until `/exit` or `EOF`. Each normal prompt calls `run_loop(..., history=state.history)` with a fresh per-prompt `AgentState(turn=0)` so turn numbers reset per prompt while the message list and cumulative session tokens persist across prompts. If `max_turns` stops a prompt before pending tools run, `run_loop` skips execution and appends synthetic error `tool_result` blocks (`"stopped: turn limit reached"`). If `SIGINT` cancels a prompt mid-turn, real results already produced are kept and remaining unexecuted tools or queued sub-agents receive synthetic `"interrupted"` error `tool_result` blocks, keeping `tool_use` and `tool_result` paired 1:1 for the next prompt and enforced by strict `MockProvider`. Slash commands `/compact`, `/clear`, `/context`, and `/exit` run directly inside `Session` without sending prompts to the model.
+**How Ctrl+C is handled in each state (plain-English summary):**
+While idle at the prompt, the first Ctrl+C unwinds `input()`, saves the current timestamp via the injectable clock, and prints `"Press Ctrl+C again to exit"`; a second Ctrl+C within 3 seconds prints the session summary and exits with code 0, while waiting longer, typing anything, or starting a prompt clears that timer. While a prompt is actively running, the first Ctrl+C flips the active prompt's `cancelling` and `interrupted` flags and signals any running sub-agents to cancel, letting the loop finish any synchronous tool, fill unexecuted tool calls with `"interrupted"` error results, clear `idle_ctrl_c_at`, and return safely to the prompt. If a second Ctrl+C arrives while `cancelling` is still true, the handler flushes the logger, stops the display, and force-exits immediately with code 130. When waiting at a `[y/N]` approval prompt, Ctrl+C denies the tool call without running it, marks `"interrupted"`, repairs history cleanly, and returns to the idle prompt.
 
-**What Task 4.6 builds on from Task 4.5:**
-- `Session` already accepts an injectable `clock` (`time.monotonic` by default) and `cancel_event`, plus `input_fn`/`input_lines`/`output_fn`.
-- Add `idle_ctrl_c_at` to `SessionState` and `cancelling` to `AgentState` when wiring the 3 s idle double-Ctrl+C vs active cancel / `130` force-quit state machine.
-- Config validation helpers in `src/devagent/config.py` (`validate_model`, `validate_max_turns`) are ready to extract from `load_config()` for `/model` and `/max-turns` (note `Config` is `frozen=True`, so `dataclasses.replace(self._config, ...)` updates settings cleanly — remember to rebuild or refresh any component that caches `config` if needed; `ContextManager` holds `self._config`, `SubAgentRunner` takes `config` per `run_loop`).
-- `tests/test_loop.py` and `tests/test_phase3.py` currently pass without edits alongside `tests/test_phase4_5.py`; Task 4.6 will expand `tests/test_phase2.py`'s Ctrl+C at `approval_prompt` test when implementing prompt cancellation during approval.
+**What Task 5 relies on from Task 4.6:**
+- `DisplayListener` now exposes `stop()` (called automatically on shutdown and before force-exit `130`), `in_approval`, and `set_interrupt_handler(...)`; preserve those contracts when adding `rich.live.Live` and pausing status around `approval_prompt()`.
+- `loop.assistant_text`, `session.started`, `session.finished` (payload includes `prompts_completed`, `session_input_tokens`, `session_output_tokens`, `context_pct`, `exit_code`), and `subagent.*` events are already emitted and subscribed in `cli.py`.
+- `tests/test_phase4_5.py` line 496 was updated from `FatalProviderError` to `InvalidApiKeyError` for its 401 exit test to match the non-401 error recovery rule (`FR-SESS-08`).

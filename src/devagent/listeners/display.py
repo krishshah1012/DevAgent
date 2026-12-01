@@ -12,7 +12,7 @@ Task 5: adds subagent events, full final summary, all shutdown paths.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from devagent.models import Config, Event
 
@@ -24,10 +24,25 @@ class DisplayListener:
     Wire approval_prompt() to PermissionChecker.approval_gate for approval decisions.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        input_fn: Callable[[str], str] | None = None,
+        on_interrupt: Callable[[], None] | None = None,
+    ) -> None:
         # Store last api_response payload and turn so final-summary events can read them
         self._last_api_response: dict = {}
         self._last_turn: int = 0
+        self._input_fn = input_fn
+        self._on_interrupt = on_interrupt
+        self.in_approval: bool = False
+
+    def set_interrupt_handler(self, handler: Callable[[], None] | None) -> None:
+        """Register a callback invoked when Ctrl+C interrupts approval_prompt."""
+        self._on_interrupt = handler
+
+    def stop(self) -> None:
+        """Stop any active terminal display (no-op placeholder until Task 5 rich Live)."""
+        return None
 
     def handle(self, event: Event) -> None:
         """Dispatch to the appropriate render method by event name."""
@@ -153,11 +168,20 @@ class DisplayListener:
 
         print("└──────────────────────────────────────────────────────────")
 
+        self.in_approval = True
         try:
-            answer = input("  Approve? [y/N]: ").strip().lower()
-        except (KeyboardInterrupt, EOFError):
-            print("\n  (Ctrl+C / EOF — treating as denial)")
+            prompt_fn = self._input_fn if self._input_fn is not None else input
+            answer = prompt_fn("  Approve? [y/N]: ").strip().lower()
+        except KeyboardInterrupt:
+            print("\n  (Ctrl+C — cancelling prompt)")
+            if self._on_interrupt is not None:
+                self._on_interrupt()
             return False
+        except EOFError:
+            print("\n  (EOF — treating as denial)")
+            return False
+        finally:
+            self.in_approval = False
 
         return answer == "y"
 

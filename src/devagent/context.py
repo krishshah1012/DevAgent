@@ -103,6 +103,10 @@ class ContextManager:
         self._last_cache_read: int = 0
         self._last_summarize_failed: bool = False
 
+    def update_config(self, config: Config) -> None:
+        """Update active session config while keeping current fill and UsageTotals."""
+        self._config = config
+
     def clear_current_context(self) -> None:
         """Reset current context fill to 0.0% after /clear, preserving UsageTotals."""
         self._last_input = 0

@@ -90,16 +90,20 @@ def run_loop(
     context_manager: ContextManager,
     cancel_event: threading.Event | None = None,
     history: list[Message] | None = None,
+    state: AgentState | None = None,
+    manage_sigint: bool = True,
 ) -> int:
     """Run the agent loop for the given task description.
 
     When ``history`` is provided, appends the new user message to it in place
     and preserves all tool_use/tool_result invariants across outcomes so the
     caller can continue the session with subsequent prompts.
+    When ``manage_sigint`` is False (e.g. driven by Session), the caller owns
+    signal handling and passes its per-prompt ``state`` and ``cancel_event``.
 
     Returns an exit code: 0 = done/turn-limit, 1 = context limit, 130 = interrupted.
     """
-    state = AgentState()
+    state = state if state is not None else AgentState()
     runner_cancel_event = cancel_event if cancel_event is not None else threading.Event()
     subagent_runner = SubAgentRunner(
         config=config,
@@ -118,14 +122,15 @@ def run_loop(
 
     prev_sigint_handler: Any = None
     sigint_installed = False
-    # Only install signal handler in the main thread (sub-agents run in threads)
-    try:
-        prev_sigint_handler = signal.getsignal(signal.SIGINT)
-        signal.signal(signal.SIGINT, _sigint_handler)
-        sigint_installed = True
-    except (OSError, ValueError):
-        # ValueError raised when not in main thread; sub-agents skip handler
-        pass
+    # Only install signal handler when standalone in the main thread (Session owns SIGINT otherwise)
+    if manage_sigint:
+        try:
+            prev_sigint_handler = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, _sigint_handler)
+            sigint_installed = True
+        except (OSError, ValueError):
+            # ValueError raised when not in main thread; sub-agents skip handler
+            pass
 
     # Build or extend history with the new user prompt (FR-LOOP-01, FR-SESS-02)
     if history is None:
@@ -213,7 +218,11 @@ def _execute_turns(
             _make_event(
                 "loop.api_request",
                 state.turn,
-                {"message_count": len(history), "estimated_tokens": estimated_tokens},
+                {
+                    "model": config.model,
+                    "message_count": len(history),
+                    "estimated_tokens": estimated_tokens,
+                },
             )
         )
 
@@ -357,6 +366,29 @@ def _execute_turns(
             )
 
             if not approved:
+                if is_interrupted():
+                    emitter.emit(
+                        _make_event(
+                            "tool.denied",
+                            state.turn,
+                            {
+                                "tool_name": tool_name,
+                                "args": tool_args,
+                                "reason": "interrupted by user",
+                            },
+                        )
+                    )
+                    repaired = _fill_unexecuted_results(
+                        tool_use_blocks, result_slots, "interrupted"
+                    )
+                    _append_tool_results(history, repaired)
+                    emitter.emit(
+                        _make_event(
+                            "loop.interrupted", state.turn, {"turn": state.turn}
+                        )
+                    )
+                    return 130
+
                 # denial is a ToolResult from the permission checker
                 assert denial is not None
                 denial.tool_use_id = tool_id  # type: ignore[misc]

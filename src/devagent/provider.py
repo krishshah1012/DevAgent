@@ -32,6 +32,11 @@ class _FatalProviderError(RuntimeError):
     pass
 
 
+class InvalidApiKeyError(_FatalProviderError):
+    """HTTP 401 authentication failure — cannot be fixed inside the session."""
+    pass
+
+
 class PromptTooLongError(_FatalProviderError):
     """HTTP 400 caused by the prompt exceeding the model's context limit."""
     pass
@@ -113,6 +118,10 @@ class AnthropicProvider:
         self._config = config
         self._client = anthropic.Anthropic(api_key=config.api_key)
 
+    def update_config(self, config: Config) -> None:
+        """Update active session config (e.g. after /model) for subsequent calls."""
+        self._config = config
+
     def complete(
         self,
         messages: list[Message],
@@ -135,8 +144,8 @@ class AnthropicProvider:
                 return _parse_response(raw)
 
             except anthropic.AuthenticationError as exc:
-                # 401 — never retry; API key is wrong or revoked (NFR-REL-04)
-                raise _FatalProviderError(
+                # 401 — never retry; API key is wrong or revoked (NFR-REL-04, FR-SESS-08)
+                raise InvalidApiKeyError(
                     f"Authentication failed: the ANTHROPIC_API_KEY was rejected "
                     f"by the API (HTTP 401).  "
                     f"Check that the key is valid and try again.  "
@@ -277,8 +286,8 @@ class MockProvider:
     Used for all offline tests (NFR-TEST-01).
     """
 
-    def __init__(self, responses: list[ModelResponse]) -> None:
-        """responses: the ordered list to return, one per complete() call."""
+    def __init__(self, responses: list[ModelResponse | Exception]) -> None:
+        """responses: the ordered list to return (or raise), one per complete() call."""
         self._responses = list(responses)
         self._index = 0
         self._lock = threading.Lock()
@@ -298,7 +307,9 @@ class MockProvider:
                 )
             response = self._responses[self._index]
             self._index += 1
-            return response
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 # Re-export _FatalProviderError so the loop can catch it without importing provider internals

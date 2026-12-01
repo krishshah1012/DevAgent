@@ -175,6 +175,7 @@ Runs at two points each turn: (a) right after recording API response tokens, and
 | Turn count reaches `max_turns` | Do not execute pending tools; attach `"stopped: turn limit reached"` error `ToolResult`s; emit `loop.turn_limit_reached`; show plain 1-sentence stop message | Return to Session input prompt |
 | Context limit reached (`>= context_stop_pct` or HTTP 400 `"prompt too long"`) | Emit `context.limit_reached`; show plain message suggesting `/compact` or `/clear`; keep history valid | Return to Session input prompt |
 | Single Ctrl+C during active prompt (or at approval prompt) | Wait for current sync tool / cancel sub-agents (deny first if at approval prompt); attach `"interrupted"` error `ToolResult`s for unexecuted calls; emit `loop.interrupted`; reset prompt interrupt state | Return to Session input prompt |
+| Persistent non-401 API error (e.g. mistyped `/model`, 400, 3x 5xx/429/network) | Stop active prompt; show `NFR-USE-01` cause, next step, and setting (e.g. `model`); keep history valid | Return to Session input prompt |
 
 #### End-of-session exits (process terminates)
 
@@ -182,7 +183,7 @@ Runs at two points each turn: (a) right after recording API response tokens, and
 |---------|----------|-----------|
 | `/exit`, Ctrl+D at empty prompt, or 2nd Ctrl+C within 3 s at idle prompt | Emit `session.finished`; print short session summary (prompts handled, total tokens, final context %) | `0` |
 | Startup / TOML / config validation error | Print startup error naming field/path to stderr before Session starts | `1` |
-| HTTP 401 authentication failure or unhandled fatal error | Print fatal cause to stderr; end Session cleanly | `1` |
+| HTTP 401 authentication failure (invalid `ANTHROPIC_API_KEY`) or unhandled non-API fatal error | Print fatal cause to stderr; end Session cleanly | `1` |
 | 2nd Ctrl+C while cancellation teardown of a running prompt is still in progress | Force-quit immediately (`os._exit` / `SystemExit(130)`) | `130` |
 
 ### 4.6 Interactive session and slash-command flow

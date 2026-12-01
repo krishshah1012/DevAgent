@@ -130,17 +130,20 @@ class AgentState:
 
     interrupted is set True by the SIGINT handler; the loop checks it at
     the start of each tool dispatch.
+    cancelling is True while an active prompt cancellation is tearing down so a
+    second Ctrl+C force-quits with exit code 130.
     stop_reason is set just before the loop returns to the Session.
     """
 
     turn: int = 0
     interrupted: bool = False
+    cancelling: bool = False
     stop_reason: str | None = None
 
 
 @dataclass
 class SessionState:
-    """Mutable process-lifetime state owned by Session (Task 4.5).
+    """Mutable process-lifetime state owned by Session (Tasks 4.5-4.6).
 
     Shared across prompts until /clear or process exit; never saved to disk.
     """
@@ -149,6 +152,7 @@ class SessionState:
     history: list[Message] = field(default_factory=list)
     prompts_completed: int = 0
     in_prompt: bool = False
+    idle_ctrl_c_at: float | None = None
 
 
 @dataclass

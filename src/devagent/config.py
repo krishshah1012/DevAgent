@@ -86,6 +86,37 @@ def _load_toml(path: Path) -> dict[str, Any]:
         )
 
 
+def validate_model(value: Any) -> str:
+    """Validate the model setting; raise ValueError naming 'model' on failure."""
+    if not isinstance(value, str):
+        raise ValueError(
+            f"config field 'model' must be a string, got {type(value).__name__!r}.\n"
+            "  Fix: set 'model' to a non-empty model name string."
+        )
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(
+            "config field 'model' must be a non-empty string.\n"
+            "  Fix: provide a valid model name."
+        )
+    return cleaned
+
+
+def validate_max_turns(value: Any) -> int:
+    """Validate max_turns (>= 1 integer); raise ValueError naming 'max_turns' on failure."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(
+            f"config field 'max_turns' must be an integer, got {type(value).__name__!r}.\n"
+            "  Fix: set 'max_turns' to a whole number >= 1."
+        )
+    if value < 1:
+        raise ValueError(
+            f"config field 'max_turns' must be >= 1, got {value}.\n"
+            "  Fix: set 'max_turns' to 1 or higher."
+        )
+    return value
+
+
 def _validate(cfg: dict[str, Any]) -> None:
     """Validate types and ranges; exit 1 with a named field on any violation."""
 
@@ -99,7 +130,7 @@ def _validate(cfg: dict[str, Any]) -> None:
         if min_val is not None and v < min_val:
             _error(
                 f"config field '{key}' must be >= {min_val}, got {v}.\n"
-                "  Fix: set '{key}' to {min_val} or higher."
+                f"  Fix: set '{key}' to {min_val} or higher."
             )
 
     def require_float_or_int(key: str) -> None:
@@ -133,8 +164,12 @@ def _validate(cfg: dict[str, Any]) -> None:
                 f"  Fix: use [\"item1\", \"item2\"] syntax in your config file."
             )
 
-    require_str("model")
-    require_int("max_turns", min_val=1)
+    try:
+        cfg["model"] = validate_model(cfg["model"])
+        cfg["max_turns"] = validate_max_turns(cfg["max_turns"])
+    except ValueError as exc:
+        _error(str(exc))
+
     require_int("context_window", min_val=1)
     require_int("max_output_tokens_reserved", min_val=1)
     require_float_or_int("context_warn_pct")
